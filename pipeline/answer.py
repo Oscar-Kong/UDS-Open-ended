@@ -9,6 +9,7 @@ left as a template so the claims stay checkable.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from pipeline.corpus import QUESTION, Record
 from pipeline.hard_filter import FUNCTION, normalize
@@ -232,7 +233,7 @@ METHOD = (
 FOLLOWUPS = [
     "What advantages do students actually describe?",
     "How many say yes, no, or that they are unsure?",
-    "How do Engineering and Khoury comments differ?",
+    "How do CPS and CAMD students differ?",
     "What do undergraduate and graduate students say differently?",
     "What changed in the reasons after 2020?",
     "Where do students say there is no real advantage?",
@@ -252,15 +253,18 @@ def answer(
     year_to: int | None = None,
 ) -> dict:
     text = (question or "").strip()
-    if not text:
+    if not _has_words(text):
         return {
             "error": "Ask a question about the advantage comments.",
         }
+    if len(text) > 2_000:
+        return {"error": "Ask a shorter question."}
     parsed = _parse(text)
     spec = {
         "colleges": [college] if college else parsed["colleges"],
         "levels": [level] if level else parsed["levels"],
         "campus": campus or parsed["campus"],
+        "campuses": [campus] if campus else parsed["campuses"],
         "year_from": year_from if year_from is not None else parsed["year_from"],
         "year_to": year_to if year_to is not None else parsed["year_to"],
     }
@@ -276,7 +280,27 @@ def answer(
     focus = _focus_themes(parsed["normalized"])
     residual = parsed["residual"]
 
-    if mode == "unsupported" or (residual and not focus and mode not in {"compare", "stance"} and _term_hits(slices, residual) < 3):
+    # A leftover topic is not one of the counted reasons. A nearby theme,
+    # such as co-op in a question about co-op pay, does not answer it.
+    # A year outside the file is the same kind of miss.
+    bare_change = (
+        re.search(r"\bchang", parsed["normalized"]) is not None
+        and parsed["year_from"] is None
+        and len(spec["colleges"]) < 2
+        and len(spec["levels"]) < 2
+        and len(spec["campuses"]) < 2
+    )
+    # "Differ" with one group would answer a different question. "By college"
+    # without two named colleges is the same miss.
+    ungrouped = len(groups) < 2 and re.search(
+        r"\b(?:differ\w*|compare\w*|comparison|versus|vs)\b", parsed["normalized"]
+    )
+    if (
+        _outside_years(text)
+        or _leftover(parsed["normalized"], focus, residual)
+        or bare_change
+        or ungrouped
+    ):
         mode = "unsupported"
 
     payload = _compose(text, mode, slices, focus, residual)
@@ -287,34 +311,161 @@ def answer(
     return payload
 
 
-def _parse(question: str) -> dict:
-    normalized = normalize(question)
+def _has_words(text: str) -> bool:
+    normalized = normalize(text)
+    tokens = [token for token in normalized.split() if len(token) > 2]
+    if not tokens:
+        return False
+    if len(tokens) == 1 and tokens[0] in {"yes", "no", "unsure"}:
+        return False
+    return True
+
+
+def _outside_years(question: str) -> bool:
+    """Years are read from the original question. Normalize collapses 1999 to 19."""
+    years = [int(year) for year in re.findall(r"\b(?:19|20)\d{2}\b", question or "")]
+    return any(year < 2016 or year > 2026 for year in years)
+
+
+_CUE_WORDS = {
+    "change",
+    "changed",
+    "changes",
+    "differ",
+    "differs",
+    "differently",
+    "compare",
+    "compared",
+    "comparison",
+    "versus",
+}
+
+
+def _leftover(normalized: str, focus, residual: list[str]) -> list[str]:
+    """Residual words that are not the matched reason and not a compare cue."""
+    covered = set(_CUE_WORDS)
+    for _, label, patterns in focus:
+        covered.update(label.lower().split())
+        for pattern in patterns:
+            for match in pattern.finditer(normalized):
+                covered.update(match.group(0).split())
+    return [token for token in residual if token not in covered]
+
+
+def _levels(normalized: str) -> list[str]:
+    """Levels in the order they are written. Law graduates stay in the law slice."""
     found = []
+    under = re.search(r"\bundergraduates?\b|\bundergrads?\b", normalized)
+    grad = re.search(r"\bgraduates?\b|\bgrad students?\b|\bgrads?\b", normalized)
+    comparing = re.search(r"\b(?:differ\w*|compare\w*|comparison|versus|vs)\b", normalized) is not None
+    law = re.search(r"\blaw students?\b|\blaw school\b|\bschool of law\b", normalized)
+    if law is None and comparing and (under or grad):
+        law = re.search(r"\blaw\b", normalized)
+    law_graduates = re.search(r"\blaw(?:\s+school)?\s+graduates?\b", normalized) is not None
+    if law:
+        found.append((law.start(), "law"))
+    if under:
+        found.append((under.start(), "undergraduate"))
+    if grad and not (law_graduates and not comparing):
+        found.append((grad.start(), "graduate"))
+    found.sort()
+    levels = []
+    for _, name in found:
+        if name not in levels:
+            levels.append(name)
+    return levels
+
+
+def _year_span(year_from: int | None, year_to: int | None) -> str:
+    if year_from and year_to and year_from == year_to:
+        return str(year_from)
+    if year_from and year_to:
+        return f"{year_from}–{year_to}"
+    if year_from:
+        return f"{year_from}–2026"
+    if year_to:
+        return f"2016–{year_to}"
+    return ""
+
+
+def _slice_label(
+    college: str,
+    level: str,
+    campus: str,
+    year_from: int | None = None,
+    year_to: int | None = None,
+) -> str:
+    if college:
+        label = _short(college)
+        level_name = {"undergraduate": "Undergraduates", "graduate": "Graduates", "law": "Law"}.get(level, "")
+        if level_name and level_name.lower() not in label.lower():
+            label = f"{label} · {level_name}"
+    elif level:
+        label = {"undergraduate": "Undergraduates", "graduate": "Graduates", "law": "Law"}.get(level, level)
+    else:
+        label = ""
+    if campus:
+        place = campus.split(",")[0]
+        label = f"{label} · {place}" if label else place
+    span = _year_span(year_from, year_to)
+    if span:
+        label = f"{label} · {span}" if label else span
+    return label or "All respondents"
+
+
+def _alias_at(alias: str, normalized: str) -> int | None:
+    """Where a college or campus alias occurs, or None. Short aliases are whole words."""
+    if " " in alias:
+        at = normalized.find(alias)
+        return at if at >= 0 else None
+    match = re.search(rf"\b{re.escape(alias)}\b", normalized)
+    return match.start() if match else None
+
+
+def _fold_marks(text: str) -> str:
+    """Drop accents so Bouvé matches the college alias. Corpus text is left as stored."""
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    return "".join(character for character in decomposed if not unicodedata.combining(character))
+
+
+def _parse(question: str) -> dict:
+    normalized = normalize(_fold_marks(question))
+    found = []
+    matched_aliases: list[str] = []
     for name, aliases in COLLEGES:
-        indexes = [normalized.find(alias) for alias in aliases if alias in normalized]
-        if indexes:
-            found.append((min(indexes), name))
+        hits = [(at, alias) for alias in aliases if (at := _alias_at(alias, normalized)) is not None]
+        if hits:
+            hits.sort()
+            found.append((hits[0][0], name))
+            matched_aliases.extend(alias for _, alias in hits)
     found.sort()
     colleges = [name for _, name in found]
-    levels = []
-    if re.search(r"\blaw students?\b|\blaw school\b", normalized):
-        levels.append("law")
-    if re.search(r"\bundergrads?\b|\bundergraduate\b", normalized):
-        levels.append("undergraduate")
-    if re.search(r"\bgraduates?\b|\bgrad students?\b", normalized) and "law" not in levels:
-        levels.append("graduate")
-    campus = ""
+    levels = _levels(normalized)
+    campus_hits = []
     for label, alias in CAMPUSES:
-        if re.search(rf"\b{re.escape(alias)}\b", normalized):
-            campus = label
-            break
+        at = _alias_at(alias, normalized)
+        if at is not None:
+            campus_hits.append((at, label, alias))
+    campus_hits.sort()
+    campuses = []
+    matched_campuses = []
+    for _, label, alias in campus_hits:
+        if label not in campuses:
+            campuses.append(label)
+            matched_campuses.append(alias)
+    campus = campuses[0] if len(campuses) == 1 else ""
     year_from, year_to = _years(normalized)
     consumed = set()
-    for _, aliases in COLLEGES:
-        for alias in aliases:
-            consumed.update(alias.split())
-    for _, alias in CAMPUSES:
+    for alias in matched_aliases:
         consumed.update(alias.split())
+    for alias in matched_campuses:
+        consumed.update(alias.split())
+    if "undergraduate" in levels:
+        consumed.update({"undergraduate", "undergraduates", "undergrad", "undergrads"})
+    if "graduate" in levels:
+        consumed.update({"graduate", "graduates", "grad", "grads"})
+    if "law" in levels:
+        consumed.add("law")
     residual = [
         token
         for token in normalized.split()
@@ -325,10 +476,15 @@ def _parse(question: str) -> dict:
         "colleges": colleges,
         "levels": levels,
         "campus": campus,
+        "campuses": campuses,
         "year_from": year_from,
         "year_to": year_to,
         "residual": residual,
     }
+
+
+def _named_years(normalized: str) -> list[int]:
+    return [int(year) for year in re.findall(r"\b(20(?:1[6-9]|2[0-6]))\b", normalized)]
 
 
 def _years(normalized: str) -> tuple[int | None, int | None]:
@@ -361,41 +517,121 @@ def _groups(spec: dict, parsed: dict) -> list[dict]:
     }
     colleges = spec["colleges"]
     levels = spec["levels"]
+    campuses = spec.get("campuses") or []
+    if len(campuses) >= 2 and len(colleges) < 2 and len(levels) < 2:
+        college = colleges[0] if colleges else ""
+        level = levels[0] if len(levels) == 1 else ""
+        return [
+            {
+                **base,
+                "campus": place,
+                "college": college,
+                "level": level,
+                "label": _slice_label(college, level, place, spec["year_from"], spec["year_to"]),
+            }
+            for place in campuses[:2]
+        ]
+    named = sorted(set(_named_years(parsed["normalized"])))
+    year_pair = len(named) >= 2 and re.search(
+        r"\bchang|\b(?:differ\w*|compare\w*|comparison|versus|vs)\b",
+        parsed["normalized"],
+    )
+    if year_pair and len(colleges) < 2 and len(levels) < 2 and len(campuses) < 2:
+        college = colleges[0] if colleges else ""
+        level = levels[0] if levels else ""
+        place = spec["campus"]
+        return [
+            {
+                **base,
+                "college": college,
+                "level": level,
+                "campus": place,
+                "year_from": year,
+                "year_to": year,
+                "label": _span_label(college, level, place, str(year)),
+            }
+            for year in named[:2]
+        ]
     if _wants_period_compare(parsed) and len(colleges) < 2 and len(levels) < 2:
         start = spec["year_from"] or 2021
         college = colleges[0] if colleges else ""
         level = levels[0] if levels else ""
-        earlier = f"2016–{start - 1}"
-        later = f"{start}–{spec['year_to'] or 2026}"
+        end = spec["year_to"]
+        earlier = _span_label(college, level, spec["campus"], f"2016–{start - 1}")
+        if end is None or end == 2026:
+            later_span = f"{start}–2026"
+        elif end == start:
+            later_span = str(start)
+        else:
+            later_span = f"{start}–{end}"
+        later = _span_label(college, level, spec["campus"], later_span)
         return [
             {**base, "college": college, "level": level, "year_from": None, "year_to": start - 1, "label": earlier},
             {**base, "college": college, "level": level, "year_from": start, "year_to": spec["year_to"], "label": later},
         ]
     if len(colleges) >= 2:
-        return [{**base, "college": colleges[0], "level": "", "label": _short(colleges[0])}, {**base, "college": colleges[1], "level": "", "label": _short(colleges[1])}]
+        level = levels[0] if len(levels) == 1 else ""
+        return [
+            {
+                **base,
+                "college": college,
+                "level": level,
+                "label": _slice_label(college, level, "", spec["year_from"], spec["year_to"]),
+            }
+            for college in colleges[:2]
+        ]
     if len(levels) >= 2:
         college = colleges[0] if colleges else ""
-        return [
-            {**base, "college": college, "level": "undergraduate", "label": "Undergraduates"},
-            {**base, "college": college, "level": "graduate", "label": "Graduates"},
-        ]
+        rows = []
+        for level in levels[:2]:
+            rows.append(
+                {
+                    **base,
+                    "college": college,
+                    "level": level,
+                    "exclude_law": level != "law" and "law" in levels,
+                    "label": _slice_label(
+                        college,
+                        level,
+                        "" if college else spec["campus"],
+                        spec["year_from"],
+                        spec["year_to"],
+                    ),
+                }
+            )
+        return rows
     college = colleges[0] if colleges else ""
     level = levels[0] if levels else ""
-    label = _short(college) if college else {"undergraduate": "Undergraduates", "graduate": "Graduates", "law": "Law"}.get(level, "All respondents")
-    return [{**base, "college": college, "level": level, "label": label}]
+    return [
+        {
+            **base,
+            "college": college,
+            "level": level,
+            "label": _slice_label(college, level, spec["campus"], spec["year_from"], spec["year_to"]),
+        }
+    ]
+
+
+def _span_label(college: str, level: str, campus: str, span: str) -> str:
+    who = _slice_label(college, level, campus)
+    if who == "All respondents":
+        return span
+    return f"{who} · {span}"
 
 
 def _wants_period_compare(parsed: dict) -> bool:
     text = parsed["normalized"]
     if parsed["year_from"] is None:
         return False
-    return "change" in text
+    return re.search(r"\bchang", text) is not None
 
 
 def _apply(records: list[Record], group: dict) -> list[Record]:
     chosen = []
     for record in records:
         if group["college"] and record.college != group["college"]:
+            continue
+        if group.get("exclude_law") and _is_law(record):
             continue
         if not _match_level(record, group["level"]):
             continue
@@ -417,8 +653,12 @@ def _match_level(record: Record, level: str) -> bool:
     if level == "graduate":
         return _is_grad(record.level)
     if level == "law":
-        return record.level == "Law" or record.college == "School of Law"
+        return _is_law(record)
     return record.level == level
+
+
+def _is_law(record: Record) -> bool:
+    return record.level == "Law" or record.college == "School of Law"
 
 
 def _is_undergrad(level: str) -> bool:
@@ -492,18 +732,6 @@ def _focus_themes(normalized: str) -> list[tuple[str, str, list[re.Pattern[str]]
     return found
 
 
-def _term_hits(slices: list[dict], terms: list[str]) -> int:
-    """Documents whose explanation contains every leftover word, not just one."""
-    hits = 0
-    for piece in slices:
-        for record in piece["records"]:
-            if record.bucket != "pass":
-                continue
-            if all(term in record.normalized for term in terms):
-                hits += 1
-    return hits
-
-
 def _compose(question: str, mode: str, slices: list[dict], focus, residual: list[str]) -> dict:
     if mode == "unsupported":
         return {
@@ -535,7 +763,7 @@ def _compose(question: str, mode: str, slices: list[dict], focus, residual: list
     support = _support(slices, mode)
     paragraphs = []
     if mode == "compare":
-        headline, paragraphs = _compare_copy(slices, support)
+        headline, paragraphs = _compare_copy(slices, support, focus)
     elif mode == "stance":
         headline, paragraphs = _stance_copy(slices[0], support)
     else:
@@ -552,7 +780,7 @@ def _compose(question: str, mode: str, slices: list[dict], focus, residual: list
             visible_themes = focused
     review = [REVIEW[theme_id] for theme_id in dict.fromkeys(visible_themes) if theme_id in REVIEW][:3]
 
-    focus_ids = {item[0] for item in focus} if focus and mode == "themes" else None
+    focus_ids = {item[0] for item in focus} if focus and mode in {"themes", "compare"} else None
     return {
         "mode": mode,
         "support": support,
@@ -675,7 +903,7 @@ def _theme_copy(piece: dict, focus, support: str) -> tuple[str, list[str]]:
     return headline, paragraphs
 
 
-def _compare_copy(slices: list[dict], support: str) -> tuple[str, list[str]]:
+def _compare_copy(slices: list[dict], support: str, focus=None) -> tuple[str, list[str]]:
     left, right = slices[0], slices[1]
     left_lead = _lead(left)
     right_lead = _lead(right)
@@ -685,11 +913,25 @@ def _compare_copy(slices: list[dict], support: str) -> tuple[str, list[str]]:
     yes_gap = abs(left_yes - right_yes) if left_labeled >= 40 and right_labeled >= 40 else 0
     if support == "insufficient":
         headline = f"{left['label']} and {right['label']} don't both have enough explanation to compare."
+    elif focus and len(focus) == 1:
+        theme_id, label, _patterns = focus[0]
+        left_n = _theme_explanations(left, theme_id)
+        right_n = _theme_explanations(right, theme_id)
+        headline = (
+            f"{left['label']} has {left_n:,} explanations about {label.lower()}. "
+            f"{right['label']} has {right_n:,}."
+        )
+        if yes_gap >= 12:
+            lower = left if left_yes < right_yes else right
+            headline += (
+                f" The {lower['label']} group opens with yes less often "
+                f"({min(left_yes, right_yes)}% vs {max(left_yes, right_yes)}%)."
+            )
     elif same_reason and yes_gap >= 12:
         lower = left if left_yes < right_yes else right
         headline = (
             f"Both lead with {left_lead['label'].lower()}. "
-            f"{lower['label']} open with yes less often ({min(left_yes, right_yes)}% vs {max(left_yes, right_yes)}%)."
+            f"The {lower['label']} group opens with yes less often ({min(left_yes, right_yes)}% vs {max(left_yes, right_yes)}%)."
         )
     elif same_reason:
         headline = f"{left['label']} and {right['label']} spell out the same leading reason."
@@ -715,6 +957,13 @@ def _compare_copy(slices: list[dict], support: str) -> tuple[str, list[str]]:
     elif support == "enough":
         paragraphs.append("Same survey item, same hard filter, same keyword list. A difference here is a difference in wording, which is what UDS can verify from the quotations.")
     return headline, paragraphs
+
+
+def _theme_explanations(piece: dict, theme_id: str) -> int:
+    for theme in piece["themes"]:
+        if theme["id"] == theme_id:
+            return theme["explanations"]
+    return 0
 
 
 def _yes_share(piece: dict) -> tuple[int, int]:

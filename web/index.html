@@ -53,18 +53,18 @@
                 <button type="button">What is the main reason students feel they have an advantage?</button>
                 <button type="button">How many say yes, and how many say no?</button>
                 <button type="button">Where do students say there is no real advantage?</button>
-                <button type="button">What do Khoury students in 2024 say about co-op?</button>
+                <button type="button">What do students say about the Northeastern name and reputation?</button>
               </div>
               <div class="sample-group">
                 <h2>Table</h2>
                 <button type="button">How do undergraduate and graduate students differ?</button>
                 <button type="button">What changed in the reasons after 2020?</button>
-                <button type="button">How do engineering and business school students differ?</button>
+                <button type="button">How do CPS and CAMD students differ?</button>
               </div>
               <div class="sample-group">
                 <h2>No chart</h2>
                 <button type="button">What is the average starting salary?</button>
-                <button type="button">What do law students in 2016 say about their advantage?</button>
+                <button type="button">What do employers say about Northeastern students?</button>
               </div>
             </div>
           </div>
@@ -75,10 +75,17 @@
             <label class="sr" for="message">Ask about the advantage comments</label>
             <textarea id="message" rows="1" placeholder="Ask about the advantage comments"></textarea>
             <div class="composer-bar">
-              <label class="model-pick" for="chat-model">
-                <span>Model</span>
-                <select id="chat-model"></select>
-              </label>
+              <div class="model-pick">
+                <span id="model-kicker">Model</span>
+                <div class="model-menu">
+                  <button type="button" class="model-button" id="model-button" aria-haspopup="listbox" aria-expanded="false" aria-controls="model-list" aria-labelledby="model-kicker model-current">
+                    <span id="model-current">Choose a model</span>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                  </button>
+                  <div class="model-panel" id="model-list" role="listbox" aria-labelledby="model-kicker" hidden></div>
+                </div>
+                <select id="chat-model" class="sr" tabindex="-1" aria-hidden="true"></select>
+              </div>
               <button type="submit" id="send">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
                 <span class="sr">Send</span>

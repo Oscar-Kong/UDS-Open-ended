@@ -198,6 +198,9 @@ def check_summary(text: str, result: dict) -> list[str]:
     for block in result.get("findings") or []:
         for line in block.get("lines") or []:
             allowed.update(_numbers_in_text(line))
+    allowed.update(_numbers_in_text(str(result.get("scope") or "")))
+    for piece in result.get("slices") or []:
+        allowed.update(_numbers_in_text(str(piece.get("label") or "")))
     for number in _numbers_in_text(text):
         if number not in allowed:
             problems.append(f"number {number:,} is not in the packet")

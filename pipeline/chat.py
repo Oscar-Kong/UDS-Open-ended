@@ -8,6 +8,7 @@ chat endpoint and the model writes the short summary.
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
 
@@ -70,9 +71,11 @@ def _short_error(exc: Exception) -> str:
         except json.JSONDecodeError:
             body = None
         if isinstance(body, dict):
-            message = body.get("message") or body.get("error")
+            message = body.get("message") or body.get("error") or body.get("detail")
+            if isinstance(message, dict):
+                message = message.get("message") or message.get("detail") or ""
             if message:
-                return str(message)
+                return str(message)[:240]
     return text
 
 
@@ -258,20 +261,26 @@ def _share(part: int, whole: int) -> int:
 
 
 def _quotes(result: dict) -> list[dict]:
-    chosen = []
+    """Up to three quotations. A comparison takes turns so both groups appear."""
+    pools = []
     for piece in result.get("slices") or []:
-        for quote in piece.get("quotes") or []:
-            chosen.append(
-                {
-                    "id": quote["id"],
-                    "text": quote["text"],
-                    "year": quote["year"],
-                    "college": quote["college"],
-                    "words": quote["words"],
-                }
-            )
-            if len(chosen) == 3:
-                return chosen
+        pool = [
+            {
+                "id": quote["id"],
+                "text": quote["text"],
+                "year": quote["year"],
+                "college": quote["college"],
+                "words": quote["words"],
+            }
+            for quote in piece.get("quotes") or []
+        ]
+        if pool:
+            pools.append(pool)
+    chosen = []
+    while len(chosen) < 3 and any(pools):
+        for pool in pools:
+            if pool and len(chosen) < 3:
+                chosen.append(pool.pop(0))
     return chosen
 
 
@@ -294,12 +303,20 @@ def _complete(message: str, packet: dict, settings: dict) -> str:
 
 def _ask(system: str, user: str, settings: dict, *, max_tokens: int, timeout: int) -> str:
     last: Exception | None = None
-    for _attempt in range(2):
+    for attempt in range(2):
         try:
             return _post(system, user, settings, max_tokens=max_tokens, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 — the second try is the retry
             last = exc
+            if attempt == 0 and _retry_pause(exc):
+                time.sleep(8)
     raise last if last else RuntimeError("The LLM did not respond.")
+
+
+def _retry_pause(exc: Exception) -> bool:
+    """A cold model asks the caller to wait. A dead host should fail without the pause."""
+    text = str(exc).lower()
+    return "starting" in text or "wait a moment" in text
 
 
 def _post(system: str, user: str, settings: dict, *, max_tokens: int, timeout: int) -> str:
@@ -353,11 +370,13 @@ def _message_text(body: dict) -> str:
     if isinstance(choices, list) and choices:
         message = choices[0].get("message") or {}
         content = message.get("content")
-        if content:
-            return str(content).strip()
+        if isinstance(content, str) and content.strip():
+            return content.strip()
     message = body.get("message")
-    if isinstance(message, dict) and message.get("content"):
-        return str(message["content"]).strip()
+    if isinstance(message, dict):
+        content = str(message.get("content") or "").strip()
+        if content:
+            return content
     if isinstance(message, str) and message.strip():
         return message.strip()
     raise RuntimeError("The LLM response did not include a summary.")

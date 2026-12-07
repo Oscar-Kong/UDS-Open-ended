@@ -257,9 +257,8 @@ function factsPanel(findings) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(block);
   });
-  const named = [...groups.keys()].filter((label) => label && label !== "All respondents" && label !== "All slices");
   groups.forEach((blocks, label) => {
-    if (named.length > 1 && named.includes(label)) side.append(el("p", "fact-slice", label));
+    if (label && label !== "All respondents" && label !== "All slices") side.append(el("p", "fact-slice", label));
     blocks.forEach((block) => {
       const section = el("section", "fact");
       section.append(el("h3", "", block.agent));
@@ -438,12 +437,68 @@ function renderModel(model, syncChat) {
   if (syncChat) setChatModel(model.model);
 }
 
+function modelLabel(id) {
+  if (!id) return "";
+  let name = String(id).replace(/^hf\.co\/[^/]+\//, "");
+  name = name.replace(/-GGUF(?=:|$)/i, "");
+  name = name.replace(/:(?:q|Q)\d[\w.]*$/, "");
+  return name || String(id);
+}
+
 function setChatModel(name) {
   if (!name) return;
   if (![...chatModel.options].some((option) => option.value === name)) {
     chatModel.add(new Option(name, name));
   }
   chatModel.value = name;
+  renderModelMenu();
+}
+
+function renderModelMenu() {
+  const list = document.getElementById("model-list");
+  const current = document.getElementById("model-current");
+  const button = document.getElementById("model-button");
+  if (!list || !current || !button) return;
+  const value = chatModel.value;
+  current.textContent = modelLabel(value) || "Choose a model";
+  button.title = value || "";
+  list.replaceChildren();
+  [...chatModel.options].forEach((option) => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = option.value === value ? "model-option is-on" : "model-option";
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", option.value === value ? "true" : "false");
+    row.dataset.value = option.value;
+    const short = modelLabel(option.value);
+    row.append(el("span", "model-option-name", short));
+    if (short !== option.value) row.append(el("span", "model-option-id", option.value));
+    row.addEventListener("click", () => chooseModel(option.value));
+    list.append(row);
+  });
+}
+
+function chooseModel(name) {
+  setChatModel(name);
+  closeModelMenu();
+  chatModel.dispatchEvent(new Event("change"));
+}
+
+function closeModelMenu() {
+  const list = document.getElementById("model-list");
+  const button = document.getElementById("model-button");
+  if (!list || !button) return;
+  list.hidden = true;
+  button.setAttribute("aria-expanded", "false");
+}
+
+function openModelMenu() {
+  const list = document.getElementById("model-list");
+  const button = document.getElementById("model-button");
+  list.hidden = false;
+  button.setAttribute("aria-expanded", "true");
+  const selected = list.querySelector(".is-on") || list.querySelector(".model-option");
+  if (selected) selected.focus();
 }
 
 function applyHint() {
@@ -455,8 +510,9 @@ function applyHint() {
 }
 
 function sideStatus() {
+  const model = modelLabel(latestModel.model);
   document.getElementById("side-status").textContent = latestModel.has_key
-    ? `${libraryName} · ${latestModel.model}`
+    ? `${libraryName} · ${model}`
     : `${libraryName} · add an LLM key when you want generated summaries`;
 }
 
@@ -491,7 +547,7 @@ async function loadHistory() {
     const button = el("button", chat.id === currentId ? "history-item is-on" : "history-item");
     button.type = "button";
     button.append(el("span", "history-title", chat.title));
-    const meta = [chat.model, formatWhen(chat.updated)].filter(Boolean).join(" · ");
+    const meta = [modelLabel(chat.model), formatWhen(chat.updated)].filter(Boolean).join(" · ");
     if (meta) button.append(el("span", "history-meta", meta));
     button.addEventListener("click", () => openChat(chat.id));
     const remove = el("button", "history-delete");
@@ -515,10 +571,10 @@ function icon(path) {
 }
 
 async function openChat(id) {
-  viewToken += 1;
+  const token = ++viewToken;
   const response = await fetch(`/api/chats?id=${encodeURIComponent(id)}`);
   const chat = await response.json();
-  if (!response.ok) return;
+  if (token !== viewToken || !response.ok) return;
   currentId = chat.id;
   messages.length = 0;
   thread.querySelectorAll(".turn").forEach((node) => node.remove());
@@ -605,9 +661,44 @@ function modelChoice(name, useModel, checked, disabled) {
   input.dataset.useModel = useModel ? "1" : "0";
   input.checked = checked && !disabled;
   input.disabled = disabled;
-  label.append(input, document.createTextNode(name));
+  const shown = modelLabel(name);
+  label.append(input, document.createTextNode(shown));
+  if (shown !== name) label.title = name;
   return label;
 }
+
+const modelButton = document.getElementById("model-button");
+modelButton.addEventListener("click", () => {
+  const list = document.getElementById("model-list");
+  if (list.hidden) openModelMenu();
+  else closeModelMenu();
+});
+modelButton.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    openModelMenu();
+  }
+});
+document.getElementById("model-list").addEventListener("keydown", (event) => {
+  const rows = [...document.querySelectorAll(".model-option")];
+  const index = rows.indexOf(document.activeElement);
+  if (event.key === "Escape") {
+    closeModelMenu();
+    modelButton.focus();
+  } else if (event.key === "ArrowDown") {
+    event.preventDefault();
+    rows[Math.min(index + 1, rows.length - 1)]?.focus();
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    rows[Math.max(index - 1, 0)]?.focus();
+  }
+});
+document.addEventListener("click", (event) => {
+  if (!event.target.closest(".model-menu")) closeModelMenu();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeModelMenu();
+});
 
 document.getElementById("eval-form").addEventListener("submit", (event) => {
   event.preventDefault();
