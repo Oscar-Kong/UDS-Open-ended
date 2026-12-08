@@ -21,7 +21,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from pipeline.chat import chat_title, reply
-from pipeline.corpus import QUESTION, load, load_reader
+from pipeline.corpus import DATA_PATH, QUESTION, load, load_reader
+from pipeline.datasets import UPLOAD_ID, Datasets
+from pipeline.datasets import public as public_dataset
 from pipeline.evaluate import FILTERED, REFERENCE, EvalStore, run_sample, scenario_by_id, scenarios
 from pipeline.hard_filter import BUCKET_LABELS
 from pipeline.history import ChatLog
@@ -37,6 +39,7 @@ DEFAULT_SETTINGS = {
     "api_key": "",
     "base_url": "https://api.openai.com/v1",
     "model": "gpt-4o-mini",
+    "planner": "off",
 }
 
 
@@ -46,31 +49,88 @@ MODEL_CACHE = DATA / "models.json"
 DASH_MODELS = ("gemma4:31b", "nemotron3:33b", "qwen3.8:27b")
 
 
+DATASET_CHOICE = DATA / "dataset.json"
+DATASET_DIRS = [ROOT, ROOT / "datasets"]
+DEFAULT_DATASET = DATA_PATH.name
+
+
+def _upload_name() -> str:
+    try:
+        meta = json.loads(LIBRARY_META.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return "upload.csv"
+    return meta.get("name") or "upload.csv"
+
+
+DATASETS = Datasets(DATASET_DIRS, LIBRARY_PATH, _upload_name)
+
+
 class Library:
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        if LIBRARY_PATH.is_file() and LIBRARY_META.is_file():
-            meta = json.loads(LIBRARY_META.read_text(encoding="utf-8"))
-            self.name = meta.get("name") or "upload.csv"
-            self.records = load(LIBRARY_PATH)
-        else:
-            self.name = "UDS_Cleaned.csv"
-            self.records = load()
+        self._switch = threading.Lock()
+        chosen = ""
+        if DATASET_CHOICE.is_file():
+            try:
+                chosen = str(json.loads(DATASET_CHOICE.read_text(encoding="utf-8")).get("id") or "")
+            except (OSError, json.JSONDecodeError, AttributeError):
+                chosen = ""
+        elif LIBRARY_PATH.is_file() and LIBRARY_META.is_file():
+            chosen = UPLOAD_ID
+        item = DATASETS.find(chosen) if chosen else None
+        try:
+            records = load(item["path"]) if item else None
+        except (OSError, ValueError):
+            records = None
+        if records is None:
+            item = {"id": DEFAULT_DATASET, "name": DEFAULT_DATASET}
+            records = load()
+        self.id = item["id"]
+        self.name = item["name"]
+        self.records = records
 
     def snapshot(self):
         with self._lock:
             return self.name, self.records
 
+    def current(self) -> str:
+        with self._lock:
+            return self.id
+
+    def switch(self, dataset_id: str) -> dict:
+        with self._switch:
+            item = DATASETS.find(dataset_id)
+            if item is None:
+                raise ValueError("That dataset is not in the project folder.")
+            records = load(item["path"])
+            self._remember(item["id"])
+            with self._lock:
+                self.id = item["id"]
+                self.name = item["name"]
+                self.records = records
+        return status(item["name"], records)
+
     def replace(self, name: str, text: str) -> dict:
         reader = csv.DictReader(io.StringIO(text))
         records = load_reader(reader)
-        DATA.mkdir(exist_ok=True)
-        LIBRARY_PATH.write_text(text, encoding="utf-8")
-        LIBRARY_META.write_text(json.dumps({"name": name}), encoding="utf-8")
-        with self._lock:
-            self.name = name
-            self.records = records
+        with self._switch:
+            DATA.mkdir(exist_ok=True)
+            LIBRARY_PATH.write_text(text, encoding="utf-8")
+            LIBRARY_META.write_text(json.dumps({"name": name}), encoding="utf-8")
+            self._remember(UPLOAD_ID)
+            with self._lock:
+                self.id = UPLOAD_ID
+                self.name = name
+                self.records = records
         return status(name, records)
+
+    def _remember(self, dataset_id: str) -> None:
+        DATA.mkdir(exist_ok=True)
+        DATASET_CHOICE.write_text(json.dumps({"id": dataset_id}), encoding="utf-8")
+
+
+def datasets_payload() -> dict:
+    return {"current": LIBRARY.current(), "datasets": [public_dataset(item) for item in DATASETS.scan()]}
 
 
 LIBRARY = Library()
@@ -91,16 +151,13 @@ def load_env(path: Path) -> dict[str, str]:
     return values
 
 
+ENV_KEY_NAMES = ("LLM_API_KEY", "DASH_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_API_KEY")
+
+
 def load_settings() -> dict:
     settings = dict(DEFAULT_SETTINGS)
     env = load_env(ROOT / ".env")
-    key = (
-        env.get("LLM_API_KEY")
-        or env.get("DASH_API_KEY")
-        or env.get("ANTHROPIC_API_KEY")
-        or env.get("CLAUDE_API_KEY")
-        or ""
-    )
+    key = next((env[name] for name in ENV_KEY_NAMES if env.get(name)), "")
     if key:
         settings["api_key"] = key
         settings["base_url"] = (
@@ -109,6 +166,8 @@ def load_settings() -> dict:
             or "https://api-llm.dashlab.studio/v1"
         ).rstrip("/")
         settings["model"] = env.get("LLM_MODEL") or env.get("ANTHROPIC_MODEL") or "gemma4:31b"
+    if env.get("LLM_PLANNER"):
+        settings["planner"] = env["LLM_PLANNER"].strip().lower()
     if SETTINGS_PATH.is_file():
         stored = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
         settings.update({key: stored.get(key, settings[key]) for key in settings})
@@ -126,7 +185,8 @@ def save_settings(incoming: dict) -> dict:
     if incoming.get("model"):
         current["model"] = str(incoming["model"]).strip()
     DATA.mkdir(exist_ok=True)
-    SETTINGS_PATH.write_text(json.dumps(current), encoding="utf-8")
+    stored = {key: value for key, value in current.items() if key != "planner"}
+    SETTINGS_PATH.write_text(json.dumps(stored), encoding="utf-8")
     return public_settings(current)
 
 
@@ -136,7 +196,33 @@ def public_settings(settings: dict | None = None) -> dict:
         "has_key": bool(settings.get("api_key")),
         "base_url": settings.get("base_url") or DEFAULT_SETTINGS["base_url"],
         "model": settings.get("model") or DEFAULT_SETTINGS["model"],
+        "planner": settings.get("planner") or DEFAULT_SETTINGS["planner"],
+        "keys": key_inventory(settings.get("api_key") or ""),
     }
+
+
+def key_inventory(active: str) -> list[dict]:
+    """Where keys are stored. Never returns a key, only its last four characters."""
+    found = []
+    stored = {}
+    if SETTINGS_PATH.is_file():
+        stored = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+    if stored.get("api_key"):
+        found.append(("api_key", "data/model.json", stored["api_key"]))
+    env = load_env(ROOT / ".env")
+    found += [(name, ".env", env[name]) for name in ENV_KEY_NAMES if env.get(name)]
+    rows = []
+    in_use = False
+    for name, source, value in found:
+        current = bool(active) and value == active and not in_use
+        in_use = in_use or current
+        rows.append({
+            "name": name,
+            "source": source,
+            "hint": value[-4:] if len(value) >= 12 else "",
+            "in_use": current,
+        })
+    return rows
 
 
 def list_models(settings: dict) -> dict:
@@ -290,6 +376,9 @@ class Handler(BaseHTTPRequestHandler):
             name, records = LIBRARY.snapshot()
             self._json(status(name, records))
             return
+        if path == "/api/datasets":
+            self._json(datasets_payload())
+            return
         if path == "/api/settings":
             self._json(public_settings())
             return
@@ -356,21 +445,28 @@ class Handler(BaseHTTPRequestHandler):
                 settings = load_settings()
             elif model:
                 settings = {**settings, "model": model}
-            _, records = LIBRARY.snapshot()
+            dataset, records = LIBRARY.snapshot()
             outcome = reply(records, message, settings)
             chat_id = str(body.get("chat_id") or "").strip() or None
-            saved = CHATS.append_turn(chat_id, message, outcome, settings.get("model") or model)
+            saved = CHATS.append_turn(chat_id, message, outcome, settings.get("model") or model, dataset)
             if len(saved.get("messages") or []) == 2:
-                title = chat_title(message, outcome.get("text") or "", settings)
-                if title:
-                    renamed = CHATS.set_title(saved["id"], title)
-                    if renamed:
-                        saved = renamed
+
+                def _title_later(chat_id: str, question: str, answer: str, call: dict) -> None:
+                    title = chat_title(question, answer, call)
+                    if title:
+                        CHATS.set_title(chat_id, title)
+
+                threading.Thread(
+                    target=_title_later,
+                    args=(saved["id"], message, outcome.get("text") or "", dict(settings)),
+                    daemon=True,
+                ).start()
             self._json({
                 **outcome,
                 "chat_id": saved["id"],
                 "model": settings.get("model") or model,
                 "title": saved.get("title") or "",
+                "dataset": dataset,
             })
             return
         if path == "/api/chats":
@@ -437,6 +533,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(LIBRARY.replace(name, csv_text))
             except ValueError as exc:
                 self._json({"error": str(exc)}, 400)
+            return
+        if path == "/api/datasets":
+            dataset_id = str(body.get("id") or "").strip()
+            if not dataset_id:
+                self._json({"error": "Choose a dataset."}, 400)
+                return
+            try:
+                library = LIBRARY.switch(dataset_id)
+            except (OSError, ValueError) as exc:
+                self._json({"error": str(exc)}, 400)
+                return
+            self._json({**datasets_payload(), "library": library})
             return
         if path == "/api/settings":
             self._json(save_settings(body))

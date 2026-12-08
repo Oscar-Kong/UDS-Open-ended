@@ -26,6 +26,7 @@ class ChatLog:
                 "id": chat.get("id"),
                 "title": chat.get("title") or "New chat",
                 "model": chat.get("model") or "",
+                "dataset": chat.get("dataset") or "",
                 "updated": chat.get("updated") or "",
                 "n": len(chat.get("messages") or []),
             }
@@ -39,7 +40,7 @@ class ChatLog:
                     return chat
         return None
 
-    def append_turn(self, chat_id: str | None, user_text: str, assistant: dict, model: str) -> dict:
+    def append_turn(self, chat_id: str | None, user_text: str, assistant: dict, model: str, dataset: str = "") -> dict:
         with self._lock:
             chats = self._read()
             chat = None
@@ -62,6 +63,7 @@ class ChatLog:
             if not chat.get("title") or chat.get("title") == "New chat":
                 chat["title"] = _title(user_text)
             chat["model"] = model or chat.get("model") or ""
+            chat["dataset"] = dataset or chat.get("dataset") or ""
             chat["updated"] = now
             chat.setdefault("messages", []).append({"role": "user", "content": user_text, "at": now})
             chat["messages"].append(
@@ -74,6 +76,7 @@ class ChatLog:
                     "dashboard": assistant.get("dashboard"),
                     "source": assistant.get("source") or "",
                     "model": model,
+                    "dataset": dataset,
                     "at": now,
                 }
             )

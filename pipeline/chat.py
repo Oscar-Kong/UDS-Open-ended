@@ -15,14 +15,22 @@ import urllib.request
 from pipeline.answer import answer
 from pipeline.check_accuracy import score_output
 from pipeline.corpus import QUESTION, Record
+from pipeline.planner import can_replace, needs_plan, plan_question
 
 SYSTEM = (
     "You explain statistical findings from one Northeastern survey item. "
     "Separate passes already counted scope, stance, and reasons. "
-    "Write one paragraph of 3 to 5 sentences that explains those findings for a university reader. "
+    "Write one paragraph of 2 to 4 sentences that explains those findings for a university reader. "
+    "The reader already sees the counts in a chart and a side panel, so do not walk through every figure. "
+    "Answer the question the reader asked, in its own terms, in the first sentence. "
+    "Then use at most three figures that support the answer, and end with one thing worth noticing: a gap, a caveat, or a surprise. "
     "Use only numbers that appear in the findings. "
-    "If support is insufficient, write one sentence that the comments do not answer the question, and do not rank reasons. "
-    "Do not add themes, percentages, or quotations. Quotations are shown separately. "
+    "When the findings compare two groups, name both groups and use the gap written in the Compare finding. "
+    "When basis is mentions, the first sentence must say how many comments mention the topic, using the word mention. "
+    "If the note says the survey does not count the topic, say that averages, salaries, or rates outside the findings cannot be given. "
+    "If the packet has a note, follow it. "
+    "If support is insufficient, write one or two sentences: say the comments do not answer the question, then what the note says. Do not rank reasons. "
+    "Do not invent themes, percentages, or quotations. Percentages already written in the findings may be used. Quotations are shown separately. "
     "Do not use bullet points."
 )
 
@@ -36,6 +44,33 @@ def reply(records: list[Record], message: str, settings: dict) -> dict:
     result = answer(records, message)
     if result.get("error"):
         return {"text": result["error"], "quotes": [], "source": "filter", "accuracy": None}
+    result, planner = _planned(records, message, settings, result)
+    outcome = _reply(records, message, settings, result)
+    if planner:
+        outcome["planner"] = planner
+    return outcome
+
+
+def _planned(records: list[Record], message: str, settings: dict, result: dict) -> tuple[dict, dict | None]:
+    """Settings planner: off (default), hybrid (only when the rules refuse or fall back to mentions), or on."""
+    mode = str(settings.get("planner") or "off").strip().lower()
+    if mode not in {"hybrid", "on"} or not (settings.get("api_key") or "").strip():
+        return result, None
+    if mode == "hybrid" and not needs_plan(message, result):
+        return result, {"mode": mode, "used": False, "reason": "rules answered"}
+    plan, meta = plan_question(message, settings)
+    info = {"mode": mode, "used": False, "seconds": meta["seconds"], "dropped": meta["dropped"]}
+    if plan is None:
+        return result, {**info, "reason": "planner failed, rules kept: " + meta["error"]}
+    if not can_replace(result, plan):
+        return result, {**info, "reason": "empty plan, rules refusal kept"}
+    planned = answer(records, message, plan=plan)
+    if planned.get("error"):
+        return result, {**info, "reason": "plan gave no answer, rules kept"}
+    return planned, {**info, "used": True}
+
+
+def _reply(records: list[Record], message: str, settings: dict, result: dict) -> dict:
     findings = _findings(result)
     dashboard = _dashboard(result)
     result = {**result, "findings": findings, "dashboard": dashboard}
@@ -49,7 +84,6 @@ def reply(records: list[Record], message: str, settings: dict) -> dict:
         grounded = _template(result)
         reason = _short_error(exc)
         note = f"The LLM did not respond ({reason}). This score is for the filtered summary."
-        grounded["text"] += f"\n\nThe model call failed ({reason}). The summary above is from the filtered counts."
         return _with_accuracy(grounded, result, records, "Filtered counts", note)
     payload = {
         "text": text,
@@ -80,8 +114,7 @@ def _short_error(exc: Exception) -> str:
 
 
 def _with_accuracy(payload: dict, result: dict, records: list[Record], source_label: str, note: str = "") -> dict:
-    scored_text = payload["text"].split("\n\nThe model call failed", 1)[0]
-    accuracy = score_output(result, scored_text, records)
+    accuracy = score_output(result, payload["text"], records)
     accuracy["source"] = source_label
     if note:
         accuracy["note"] = note
@@ -101,13 +134,21 @@ def _template(result: dict) -> dict:
 
 
 def _packet(result: dict) -> dict:
-    return {
+    packet = {
         "survey_question": QUESTION,
         "support": result.get("support"),
         "scope": result.get("scope"),
         "findings": result.get("findings") or [],
         "quotes": _quotes(result),
     }
+    if result.get("basis"):
+        packet["basis"] = result["basis"]
+    if result.get("note"):
+        packet["note"] = result["note"]
+    chart = result.get("dashboard")
+    if chart:
+        packet["chart"] = {"title": chart.get("title"), "kind": chart.get("kind")}
+    return packet
 
 
 def _findings(result: dict) -> list[dict]:
@@ -162,6 +203,16 @@ def _findings(result: dict) -> list[dict]:
             )
         if lines:
             blocks.append({"agent": "Reasons", "label": label, "lines": lines})
+    pieces = result.get("slices") or []
+    if len(pieces) == 2 and show_reasons:
+        blocks.append({"agent": "Compare", "label": "Both groups", "lines": _compare_lines(pieces)})
+    mentions = result.get("mentions") or {}
+    if mentions.get("groups"):
+        lines = [
+            f"{item['matched']:,} of {item['of']:,} comments in {_who(item['label'], mentions['topic'])} mention {mentions['topic']}."
+            for item in mentions["groups"]
+        ]
+        blocks.append({"agent": "Mentions", "label": "All slices", "lines": lines})
     support = result.get("support") or "unknown"
     if support == "insufficient":
         evidence = "Support is insufficient. These comments do not answer the question."
@@ -169,8 +220,58 @@ def _findings(result: dict) -> list[dict]:
         evidence = "Support is thin. Treat the reasons as illustrations, not a stable ranking."
     else:
         evidence = "Support is enough to summarize the leading reasons."
+    if mentions.get("groups") and support != "insufficient":
+        evidence += f" Figures are comments that mention {mentions['topic']}, not a counted survey answer."
     blocks.append({"agent": "Evidence", "label": "All slices", "lines": [evidence]})
     return blocks
+
+
+def _who(label: str, topic: str) -> str:
+    for suffix in (f" · mentioning {topic}", f"Comments mentioning {topic}"):
+        if label.endswith(suffix):
+            label = label[: -len(suffix)]
+    return label or "the file"
+
+
+def _compare_lines(pieces: list[dict]) -> list[str]:
+    left, right = pieces
+    lines = []
+    left_yes, right_yes = _yes_pct(left), _yes_pct(right)
+    if left_yes is not None and right_yes is not None:
+        lines.append(
+            f"Say yes: {left['label']} {left_yes}%, {right['label']} {right_yes}%, "
+            f"a gap of {_points(abs(left_yes - right_yes))}."
+        )
+    shared = {}
+    for piece in (left, right):
+        for theme in piece.get("themes") or []:
+            if theme.get("explanations"):
+                shared.setdefault(theme["id"], {"label": theme["label"], "focus": False, "values": {}})
+                shared[theme["id"]]["values"][piece["label"]] = theme.get("share", 0)
+                shared[theme["id"]]["focus"] = shared[theme["id"]]["focus"] or bool(theme.get("focus"))
+    ranked = sorted(
+        (item for item in shared.values() if len(item["values"]) == 2),
+        key=lambda item: (not item["focus"], -sum(item["values"].values())),
+    )
+    for item in ranked[:2]:
+        a, b = item["values"][left["label"]], item["values"][right["label"]]
+        lines.append(
+            f"{item['label']}: {left['label']} {a}% of explanations, {right['label']} {b}%, "
+            f"a gap of {_points(abs(a - b))}."
+        )
+    return lines
+
+
+def _points(value: int) -> str:
+    return "1 point" if value == 1 else f"{value} points"
+
+
+def _yes_pct(piece: dict) -> int | None:
+    stance = piece.get("stance") or {}
+    labeled = sum(stance.get(name, 0) for name in ("yes", "no", "mixed", "unsure"))
+    if not labeled:
+        return None
+    return _share(stance.get("yes", 0), labeled)
 
 
 def _dashboard(result: dict) -> dict | None:
@@ -180,16 +281,17 @@ def _dashboard(result: dict) -> dict | None:
     if support == "insufficient" or mode not in {"stance", "compare", "themes"}:
         return None
     slices = result.get("slices") or []
+    mentions = result.get("mentions") or {}
     if mode == "compare" and len(slices) >= 2:
-        return _compare_table(slices[:2], support)
+        return _compare_table(slices[:2], support, mentions)
     if mode == "stance" and slices:
-        return _stance_bars(slices[0], support)
+        return _stance_bars(slices[0])
     if mode == "themes" and slices:
-        return _reason_bars(slices[0], support)
+        return _reason_bars(slices[0], mentions)
     return None
 
 
-def _stance_bars(piece: dict, support: str) -> dict | None:
+def _stance_bars(piece: dict) -> dict | None:
     stance = piece.get("stance") or {}
     order = (("Yes", "yes"), ("No", "no"), ("Mixed", "mixed"), ("Unsure", "unsure"))
     labeled = sum(stance.get(key, 0) for _, key in order)
@@ -201,42 +303,81 @@ def _stance_bars(piece: dict, support: str) -> dict | None:
         rows.append({"label": label, "value": value, "text": f"{value:,} · {_share(value, labeled)}%"})
     rows[max(range(len(rows)), key=lambda index: rows[index]["value"])]["lead"] = True
     note = f"Share of {labeled:,} comments with a clear opening position."
-    if support == "thin":
-        note += " This slice is thin."
-    return {"kind": "bars", "title": "Opening position", "note": note, "rows": rows}
+    label = piece.get("label") or "All respondents"
+    title = "Opening position" if label == "All respondents" else f"Opening position · {label}"
+    return {"kind": "bars", "title": title, "note": note, "rows": rows}
 
 
-def _reason_bars(piece: dict, support: str) -> dict | None:
-    themes = [theme for theme in (piece.get("themes") or []) if theme.get("explanations")][:4]
-    if not themes:
+def _reason_bars(piece: dict, mentions: dict | None = None) -> dict | None:
+    named = [theme for theme in (piece.get("themes") or []) if theme.get("explanations")]
+    if not named:
         return None
+    focused = [theme for theme in named if theme.get("focus")]
+    ranked = sorted(named, key=lambda theme: theme["explanations"], reverse=True)
+    themes = focused + [theme for theme in ranked if not theme.get("focus")]
+    themes = sorted(themes[: max(4, len(focused))], key=lambda theme: theme["explanations"], reverse=True)
+    lead_ids = {theme["id"] for theme in focused} or {ranked[0]["id"]}
     rows = [
         {
             "label": theme["label"],
             "value": int(theme["explanations"]),
             "text": f"{theme['explanations']:,} · {theme.get('share', 0)}%",
-            "lead": index == 0,
+            "lead": theme["id"] in lead_ids,
         }
-        for index, theme in enumerate(themes)
+        for theme in themes
     ]
     label = piece.get("label") or "All respondents"
-    title = "Reasons in the explanations" if label == "All respondents" else f"Reasons · {label}"
+    if mentions and mentions.get("topic"):
+        title = f"Reasons named in comments that mention {mentions['topic']}"
+    elif focused:
+        title = f"{focused[0]['label']} among the reasons"
+        if label != "All respondents":
+            title += f" · {label}"
+    else:
+        title = "Reasons in the explanations" if label == "All respondents" else f"Reasons · {label}"
     note = "Share of explanations. A comment can name more than one reason."
-    if support == "thin":
-        note += " This slice is thin."
+    if focused:
+        note += " The reason you asked about is highlighted."
     return {"kind": "bars", "title": title, "note": note, "rows": rows}
 
 
-def _compare_table(slices: list[dict], support: str) -> dict:
+def _compare_table(slices: list[dict], support: str, mentions: dict | None = None) -> dict:
     columns = [piece.get("label") or "Group" for piece in slices]
-    rows = [
+    rows = []
+    if mentions and mentions.get("groups"):
+        groups = mentions["groups"][:2]
+        rows.append(
+            {
+                "label": f"Mention {mentions['topic']}",
+                "values": [f"{item['matched']:,} of {item['of']:,}" for item in groups],
+            }
+        )
+    rows += [
         {"label": "Comments", "values": [f"{piece.get('n', 0):,}" for piece in slices]},
         {"label": "Explanations", "values": [f"{(piece.get('buckets') or {}).get('pass', 0):,}" for piece in slices]},
         {"label": "Yes", "values": [_yes_cell(piece) for piece in slices]},
         {"label": "No", "values": [f"{(piece.get('stance') or {}).get('no', 0):,}" for piece in slices]},
-        {"label": "Leading reason", "values": [_lead_cell(piece) for piece in slices]},
     ]
+    focus_ids = []
+    for piece in slices:
+        for theme in piece.get("themes") or []:
+            if theme.get("focus") and theme["id"] not in focus_ids:
+                focus_ids.append(theme["id"])
+    for theme_id in focus_ids:
+        cells = []
+        label = theme_id
+        for piece in slices:
+            theme = next((item for item in piece.get("themes") or [] if item["id"] == theme_id), None)
+            if theme:
+                label = theme["label"]
+                cells.append(f"{theme['explanations']:,} · {theme.get('share', 0)}%")
+            else:
+                cells.append("0")
+        rows.append({"label": label, "values": cells, "lead": True})
+    rows.append({"label": "Leading reason", "values": [_lead_cell(piece) for piece in slices]})
     note = "One side is thin, so the gap may be the sample size." if support == "thin" else "Same survey item and the same hard filter on each group."
+    if mentions and mentions.get("topic"):
+        note += f" Each column is the comments that mention {mentions['topic']}."
     return {"kind": "table", "title": f"{columns[0]} and {columns[1]}", "note": note, "columns": columns, "rows": rows}
 
 
@@ -250,10 +391,11 @@ def _yes_cell(piece: dict) -> str:
 
 
 def _lead_cell(piece: dict) -> str:
-    for theme in piece.get("themes") or []:
-        if theme.get("explanations"):
-            return f"{theme['label']} · {theme['explanations']:,}"
-    return "—"
+    named = [theme for theme in piece.get("themes") or [] if theme.get("explanations")]
+    if not named:
+        return "—"
+    lead = max(named, key=lambda theme: theme["explanations"])
+    return f"{lead['label']} · {lead['explanations']:,}"
 
 
 def _share(part: int, whole: int) -> int:
@@ -319,12 +461,12 @@ def _retry_pause(exc: Exception) -> bool:
     return "starting" in text or "wait a moment" in text
 
 
-def _post(system: str, user: str, settings: dict, *, max_tokens: int, timeout: int) -> str:
+def _post(system: str, user: str, settings: dict, *, max_tokens: int, timeout: int, temperature: float = 0.2) -> str:
     base = (settings.get("base_url") or "https://api.openai.com/v1").rstrip("/")
     model = settings.get("model") or "gpt-4o-mini"
     payload = {
         "model": model,
-        "temperature": 0.2,
+        "temperature": temperature,
         "max_tokens": max_tokens,
         "messages": [
             {"role": "system", "content": system},

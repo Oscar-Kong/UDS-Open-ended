@@ -222,6 +222,20 @@ META_WORDS = {
     "often",
     "yes",
     "no",
+    "whats",
+    "cite",
+    "cites",
+    "cited",
+    "citing",
+    "benefit",
+    "benefits",
+    "benifit",
+    "benifite",
+    "benifits",
+    "present",
+    "presented",
+    "presenting",
+    "education",
 }
 
 METHOD = (
@@ -229,6 +243,20 @@ METHOD = (
     "Headcounts include every respondent. Quotations are explanatory comments only, "
     "and repeated wording is quoted once."
 )
+
+REFUSALS = {
+    "outside_years": "The file covers 2016 to 2026. No comment comes from the year named in the question.",
+    "needs_year": "A change needs a year to split on, such as after 2020.",
+    "needs_two_groups": "A comparison needs two named groups: two colleges, two levels, two campuses, or two years.",
+    "no_field": (
+        "The file records college, level, campus, and graduation year. "
+        "It has no field for that group of students, so the comments cannot be split that way."
+    ),
+    "off_topic": (
+        "The survey item asks whether Northeastern students have an advantage over peers. "
+        "This question is about something the comments do not cover."
+    ),
+}
 
 FOLLOWUPS = [
     "What advantages do students actually describe?",
@@ -251,15 +279,17 @@ def answer(
     level: str = "",
     year_from: int | None = None,
     year_to: int | None = None,
+    plan: dict | None = None,
 ) -> dict:
-    text = (question or "").strip()
+    """Rules read the question unless a validated plan (pipeline/planner.py) is passed."""
+    text = (question or "").strip()[:2_000]
     if not _has_words(text):
         return {
             "error": "Ask a question about the advantage comments.",
         }
-    if len(text) > 2_000:
-        return {"error": "Ask a shorter question."}
     parsed = _parse(text)
+    if plan is not None:
+        parsed = _plan_parsed(parsed, plan)
     spec = {
         "colleges": [college] if college else parsed["colleges"],
         "levels": [level] if level else parsed["levels"],
@@ -274,36 +304,98 @@ def answer(
     if level:
         spec["levels"] = [level]
 
-    groups = _groups(spec, parsed)
+    if plan is None:
+        groups = _groups(spec, parsed)
+    else:
+        groups = _group_rows(spec, plan.get("compare_years") or [], plan.get("split_year") is not None)
     slices = [_summarize(_apply(records, group), group["label"]) for group in groups]
-    mode = _mode(text, parsed, spec, slices)
-    focus = _focus_themes(parsed["normalized"])
-    residual = parsed["residual"]
+    if plan is None:
+        mode = _mode(text, parsed, spec, slices)
+        focus = _focus_themes(parsed["normalized"])
+        residual = parsed["residual"]
+    else:
+        mode = "compare" if len(slices) > 1 else ("stance" if plan.get("mode") == "stance" else "themes")
+        wanted = set(plan.get("themes") or [])
+        focus = [item for item in COMPILED if item[0] in wanted]
+        residual = list(plan.get("topic_terms") or [])
 
-    # A leftover topic is not one of the counted reasons. A nearby theme,
-    # such as co-op in a question about co-op pay, does not answer it.
-    # A year outside the file is the same kind of miss.
-    bare_change = (
-        re.search(r"\bchang", parsed["normalized"]) is not None
-        and parsed["year_from"] is None
-        and len(spec["colleges"]) < 2
-        and len(spec["levels"]) < 2
-        and len(spec["campuses"]) < 2
-    )
-    # "Differ" with one group would answer a different question. "By college"
-    # without two named colleges is the same miss.
-    ungrouped = len(groups) < 2 and re.search(
-        r"\b(?:differ\w*|compare\w*|comparison|versus|vs)\b", parsed["normalized"]
-    )
-    if (
-        _outside_years(text)
-        or _leftover(parsed["normalized"], focus, residual)
-        or bare_change
-        or ungrouped
-    ):
+    # A leftover topic is not one of the counted reasons. It is answered from
+    # the comments that mention it, never from the whole file. A nearby theme,
+    # such as co-op in a question about co-op pay, narrows those comments.
+    refusal = ""
+    if plan is None:
+        bare_change = (
+            re.search(r"\bchang", parsed["normalized"]) is not None
+            and parsed["year_from"] is None
+            and len(spec["colleges"]) < 2
+            and len(spec["levels"]) < 2
+            and len(spec["campuses"]) < 2
+        )
+        # "Differ" with one group would answer a different question. "By college"
+        # without two named colleges is the same miss.
+        ungrouped = len(groups) < 2 and re.search(
+            r"\b(?:differ\w*|compare\w*|comparison|versus|vs)\b", parsed["normalized"]
+        )
+        terms = _topic_terms(_leftover(parsed["normalized"], focus, residual))
+        if bare_change:
+            refusal = REFUSALS["needs_year"]
+        elif ungrouped:
+            refusal = REFUSALS["needs_two_groups"]
+    else:
+        terms = residual
+        if plan.get("refuse") in REFUSALS:
+            refusal = REFUSALS[plan["refuse"]]
+        elif plan.get("mode") == "compare" and len(groups) < 2:
+            refusal = REFUSALS["needs_two_groups"]
+    note = ""
+    mentions = None
+    if _outside_years(text):
         mode = "unsupported"
+        note = REFUSALS["outside_years"]
+    elif refusal:
+        mode = "unsupported"
+        note = refusal
+    elif terms:
+        named = []
+        for _, _, focus_patterns in focus:
+            hit = next((m for p in focus_patterns if (m := p.search(parsed["normalized"]))), None)
+            if hit:
+                named.append(hit.group(0).replace("coop", "co-op"))
+        topic = " ".join(named[:1] + terms)
+        patterns = [re.compile(rf"\b{re.escape(_stem(term))}\w*") for term in terms]
+        mentions = {"topic": topic, "terms": terms, "groups": []}
+        narrowed = []
+        for group in groups:
+            chosen = _apply(records, group)
+            hits = [
+                record
+                for record in chosen
+                if record.bucket in {"pass", "label_only"}
+                and all(pattern.search(record.normalized) for pattern in patterns)
+                and (not focus or any(p.search(record.normalized) for _, _, ps in focus for p in ps))
+            ]
+            label = _mention_label(group["label"], topic)
+            mentions["groups"].append({"label": label, "matched": len(hits), "of": len(chosen)})
+            narrowed.append(_summarize(hits, label))
+        slices = narrowed
+        if not any(item["matched"] for item in mentions["groups"]):
+            mode = "unsupported"
+            note = f"No comment in this slice mentions {topic}."
+        else:
+            note = (
+                f"The survey does not count {topic} as a reason. These figures are only the comments "
+                f"that mention {topic}. Do not give an average, amount, or rate that is not in the findings."
+            )
 
     payload = _compose(text, mode, slices, focus, residual)
+    if mentions and mode != "unsupported":
+        payload["basis"] = "mentions"
+        payload["mentions"] = mentions
+        payload["headline"] = _mention_headline(mentions, payload)
+    if note:
+        payload["note"] = note
+    if plan is not None:
+        payload["plan"] = {"source": "llm", **plan}
     payload["scope"] = _scope(spec, groups)
     payload["method"] = METHOD
     payload["survey_question"] = QUESTION
@@ -312,13 +404,67 @@ def answer(
 
 
 def _has_words(text: str) -> bool:
-    normalized = normalize(text)
-    tokens = [token for token in normalized.split() if len(token) > 2]
-    if not tokens:
-        return False
-    if len(tokens) == 1 and tokens[0] in {"yes", "no", "unsure"}:
-        return False
-    return True
+    return any(character.isalpha() for character in normalize(text))
+
+
+# Words that shape a request without naming a topic to search for.
+_REQUEST_WORDS = {
+    "average", "typical", "usual", "usually", "starting", "start", "overall", "general",
+    "generally", "common", "commonly", "like", "please", "chart", "graph", "plot", "table",
+    "summary", "summarize", "summarise", "breakdown", "break", "down", "data", "number",
+    "numbers", "count", "counts", "list", "top", "biggest", "best", "worst", "kind", "kinds",
+    "type", "types", "thing", "things", "anything", "something", "everything", "lot", "much",
+    "can", "could", "would", "should", "will", "you", "me", "let", "know", "see", "look",
+    "want", "need", "get", "make", "made", "find", "found", "think", "thought", "opinion",
+    "opinions", "view", "views", "overview", "insight", "insights", "survey", "item", "question",
+    "questions", "answer", "answers", "respondent", "respondents", "university", "school", "now",
+    "today", "currently", "current", "recent", "recently", "according", "based", "regarding",
+    "specifically", "mainly", "primarily", "mostly", "usual", "often", "frequently", "commonly",
+    "also", "still", "even", "ever", "very", "too", "really", "pretty", "quite", "say", "talk",
+    "talking", "tell", "telling", "said", "says", "hello", "hey", "thanks", "thank",
+}
+
+
+def _topic_terms(leftover: list[str]) -> list[str]:
+    terms = []
+    for token in leftover:
+        if token in _REQUEST_WORDS or len(token) < 3 or token in terms:
+            continue
+        terms.append(token)
+    return terms[:3]
+
+
+def _stem(term: str) -> str:
+    """A loose stem so salary also finds salaries, and employers finds employer."""
+    for suffix in ("ies", "es", "s", "y"):
+        if term.endswith(suffix) and len(term) - len(suffix) >= 4:
+            return term[: -len(suffix)]
+    return term
+
+
+def _mention_label(label: str, topic: str) -> str:
+    if label == "All respondents":
+        return f"Comments mentioning {topic}"
+    return f"{label} · mentioning {topic}"
+
+
+def _mention_headline(mentions: dict, payload: dict) -> str:
+    groups = mentions["groups"]
+    topic = mentions["topic"]
+    if len(groups) == 1:
+        opening = f"{groups[0]['matched']:,} comments mention {topic}."
+    else:
+        opening = " ".join(f"{item['label']}: {item['matched']:,} comments." for item in groups[:2])
+    if payload.get("support") == "insufficient":
+        return f"{opening} That is too few to say what they have in common."
+    lead = None
+    slices = payload.get("slices") or []
+    if len(slices) == 1:
+        named = [theme for theme in slices[0].get("themes") or [] if theme.get("explanations")]
+        lead = max(named, key=lambda theme: theme["explanations"], default=None)
+    if lead:
+        return f"{opening} The counted reason they name most is {lead['label'].lower()}."
+    return f"{opening} {payload.get('headline') or ''}".strip()
 
 
 def _outside_years(question: str) -> bool:
@@ -428,8 +574,72 @@ def _fold_marks(text: str) -> str:
     return "".join(character for character in decomposed if not unicodedata.combining(character))
 
 
+def _within_one(left: str, right: str) -> bool:
+    """True when one string is a single insertion or substitution away from the other."""
+    if abs(len(left) - len(right)) > 1:
+        return False
+    if len(left) == len(right):
+        return sum(a != b for a, b in zip(left, right)) == 1
+    if len(left) > len(right):
+        left, right = right, left
+    skipped = False
+    i = 0
+    for character in right:
+        if i < len(left) and left[i] == character:
+            i += 1
+        elif skipped:
+            return False
+        else:
+            skipped = True
+    return i == len(left)
+
+
+def _distance_at_most(left: str, right: str, limit: int) -> int | None:
+    if abs(len(left) - len(right)) > limit:
+        return None
+    previous = list(range(len(right) + 1))
+    for i, left_char in enumerate(left, start=1):
+        current = [i]
+        low = limit + 1
+        for j, right_char in enumerate(right, start=1):
+            cost = 0 if left_char == right_char else 1
+            current.append(min(current[-1] + 1, previous[j] + 1, previous[j - 1] + cost))
+            low = min(low, current[-1])
+        if low > limit:
+            return None
+        previous = current
+    distance = previous[-1]
+    return distance if distance <= limit else None
+
+
+def _fold_question_typos(normalized: str) -> str:
+    """Correct a near miss of a level or of benefit. Exact words and other topics stay put."""
+    exact = {"undergraduates", "undergraduate", "graduates", "graduate", "benefits", "benefit"}
+    folded = []
+    for token in normalized.split():
+        if token in exact or len(token) < 7:
+            folded.append(token)
+            continue
+        if token.startswith("underg"):
+            best = ""
+            best_distance = 3
+            for target in ("undergraduates", "undergraduate"):
+                distance = _distance_at_most(token, target, 2)
+                if distance is not None and distance < best_distance:
+                    best, best_distance = target, distance
+            folded.append(best or token)
+            continue
+        benefit = ""
+        for target in ("benefits", "benefit"):
+            if _within_one(token, target):
+                benefit = target
+                break
+        folded.append(benefit or token)
+    return " ".join(folded)
+
+
 def _parse(question: str) -> dict:
-    normalized = normalize(_fold_marks(question))
+    normalized = _fold_question_typos(normalize(_fold_marks(question)))
     found = []
     matched_aliases: list[str] = []
     for name, aliases in COLLEGES:
@@ -508,8 +718,37 @@ def _years(normalized: str) -> tuple[int | None, int | None]:
     return None, None
 
 
+def _plan_parsed(parsed: dict, plan: dict) -> dict:
+    """The parse with groups and years taken from a validated plan. Text fields stay."""
+    campuses = list(plan.get("campuses") or [])
+    year_from, year_to = plan.get("year_from"), plan.get("year_to")
+    pair = plan.get("compare_years") or []
+    if len(pair) == 2:
+        year_from, year_to = min(pair), max(pair)
+    elif plan.get("split_year") is not None:
+        year_from = plan["split_year"]
+    return {
+        **parsed,
+        "colleges": list(plan.get("colleges") or []),
+        "levels": list(plan.get("levels") or []),
+        "campus": campuses[0] if len(campuses) == 1 else "",
+        "campuses": campuses,
+        "year_from": year_from,
+        "year_to": year_to,
+    }
+
+
 def _groups(spec: dict, parsed: dict) -> list[dict]:
     """One slice, or two when the question compares groups or two time spans."""
+    named = sorted(set(_named_years(parsed["normalized"])))
+    year_pair = len(named) >= 2 and re.search(
+        r"\bchang|\b(?:differ\w*|compare\w*|comparison|versus|vs)\b",
+        parsed["normalized"],
+    )
+    return _group_rows(spec, named[:2] if year_pair else [], _wants_period_compare(parsed))
+
+
+def _group_rows(spec: dict, year_pair: list[int], period: bool) -> list[dict]:
     base = {
         "campus": spec["campus"],
         "year_from": spec["year_from"],
@@ -531,12 +770,7 @@ def _groups(spec: dict, parsed: dict) -> list[dict]:
             }
             for place in campuses[:2]
         ]
-    named = sorted(set(_named_years(parsed["normalized"])))
-    year_pair = len(named) >= 2 and re.search(
-        r"\bchang|\b(?:differ\w*|compare\w*|comparison|versus|vs)\b",
-        parsed["normalized"],
-    )
-    if year_pair and len(colleges) < 2 and len(levels) < 2 and len(campuses) < 2:
+    if len(year_pair) == 2 and len(colleges) < 2 and len(levels) < 2 and len(campuses) < 2:
         college = colleges[0] if colleges else ""
         level = levels[0] if levels else ""
         place = spec["campus"]
@@ -550,9 +784,9 @@ def _groups(spec: dict, parsed: dict) -> list[dict]:
                 "year_to": year,
                 "label": _span_label(college, level, place, str(year)),
             }
-            for year in named[:2]
+            for year in year_pair
         ]
-    if _wants_period_compare(parsed) and len(colleges) < 2 and len(levels) < 2:
+    if period and len(colleges) < 2 and len(levels) < 2:
         start = spec["year_from"] or 2021
         college = colleges[0] if colleges else ""
         level = levels[0] if levels else ""
@@ -1032,7 +1266,8 @@ def _public_slice(piece: dict, quotes: list[Record], focus_ids: set[str] | None)
         if theme["explanations"] or theme["short_labels"]
     ]
     if focus_ids:
-        themes = [theme for theme in themes if theme["id"] in focus_ids] or themes
+        focused = [{**theme, "focus": True} for theme in themes if theme["id"] in focus_ids]
+        themes = focused + [theme for theme in themes if theme["id"] not in focus_ids]
     themes = themes[:6]
     return {
         "label": piece["label"],

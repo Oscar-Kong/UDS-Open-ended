@@ -5,14 +5,19 @@ const message = document.getElementById("message");
 const send = document.getElementById("send");
 const hint = document.getElementById("hint");
 const chatModel = document.getElementById("chat-model");
+const dataButton = document.getElementById("data-button");
+const dataHint = document.getElementById("data-hint");
 
 const messages = [];
+let datasets = [];
+let datasetId = "";
 let currentId = null;
 let viewToken = 0;
 let latestModel = { has_key: false, model: "", base_url: "" };
 let libraryName = "";
 let modelNames = [];
 let listError = "";
+let modelsChecked = false;
 let modelSynced = false;
 let evalCatalog = null;
 let evalRunning = false;
@@ -41,16 +46,21 @@ document.querySelectorAll(".nav").forEach((button) => {
   button.addEventListener("click", () => setView(button.dataset.view));
 });
 
-document.getElementById("new-chat").addEventListener("click", () => {
+function newChat() {
   viewToken += 1;
   currentId = null;
   messages.length = 0;
   thread.querySelectorAll(".turn").forEach((node) => node.remove());
   empty.hidden = false;
   starters.hidden = false;
+  dataHint.textContent = "";
   syncFrame();
   setView("chat");
   loadHistory();
+}
+
+document.getElementById("new-chat").addEventListener("click", () => {
+  newChat();
   message.focus();
 });
 
@@ -95,6 +105,9 @@ async function ask(text) {
   addTurn("user", question);
   const pending = addPending();
   send.disabled = true;
+  dataButton.disabled = true;
+  closeDatasetMenu();
+  dataHint.textContent = "";
   try {
     const response = await fetch("/api/chat", {
       method: "POST",
@@ -110,13 +123,14 @@ async function ask(text) {
     }
     currentId = payload.chat_id;
     messages.push({ role: "assistant", content: payload.text });
-    addTurn("assistant", payload.text, payload.quotes || [], payload.accuracy, payload.findings || [], payload.dashboard, payload.model, payload.source, { stream: true, token });
+    addTurn("assistant", payload.text, payload.quotes || [], payload.accuracy, payload.findings || [], payload.dashboard, payload.model, payload.source, { stream: true, token, dataset: payload.dataset });
   } catch (error) {
     if (token !== viewToken) return;
     pending.remove();
     addTurn("assistant", "The server did not answer. Check that it is still running.");
   } finally {
     send.disabled = false;
+    dataButton.disabled = false;
     loadHistory();
     if (token === viewToken) message.focus();
   }
@@ -138,43 +152,37 @@ function addTurn(role, text, quotes, accuracy, findings, dashboard, modelName, s
   const turn = el("div", `turn ${role}`);
   const counts = (findings || []).filter((block) => block.agent === "Scope" || block.agent === "Stance" || block.agent === "Reasons");
   const host = counts.length ? el("div", "reply") : turn;
+  const status = role === "assistant" && accuracy && accuracy.checks ? statusLine(accuracy, modelName, source, options && options.dataset) : null;
   if (counts.length) {
     turn.classList.add("has-facts");
-    turn.append(factsPanel(findings));
+    const side = factsPanel(findings);
+    if (status) side.append(status);
+    turn.append(side);
   }
-  if (dashboard && (dashboard.kind === "bars" || dashboard.kind === "table")) host.append(dashboardPanel(dashboard));
+  if (role === "assistant") text = (text || "").split("\n\nThe model call failed", 1)[0];
   const stream = Boolean(options && options.stream) && role === "assistant";
   const bubble = el("div", stream ? "bubble is-streaming" : "bubble", stream ? "" : text);
   if (stream) bubble.setAttribute("aria-busy", "true");
-  if (role === "assistant" && counts.length) {
-    const summary = el("div", "summary");
-    summary.append(el("p", "accuracy-title", "Summary"));
-    summary.append(bubble);
-    host.append(summary);
-  } else {
-    host.append(bubble);
-  }
+  host.append(bubble);
   const later = [];
+  const caveat = caveatLine(findings, dashboard);
+  if (caveat) later.push(el("p", "evidence-line", caveat));
+  if (dashboard && (dashboard.kind === "bars" || dashboard.kind === "table")) later.push(dashboardPanel(dashboard));
   if (quotes && quotes.length) {
     const list = el("div", "quotes");
     quotes.forEach((quote) => {
       const block = document.createElement("blockquote");
-      const bits = [`ID ${quote.id}`];
-      if (quote.year) bits.push(String(quote.year));
-      if (quote.college) bits.push(quote.college);
-      block.append(el("footer", "", bits.join(" · ")));
       block.append(el("p", "", quote.text));
+      const bits = [];
+      if (quote.college) bits.push(quote.college);
+      if (quote.year) bits.push(String(quote.year));
+      bits.push(`#${quote.id}`);
+      block.append(el("footer", "", bits.join(" · ")));
       list.append(block);
     });
     later.push(list);
   }
-  const evidence = (findings || []).find((block) => block.agent === "Evidence");
-  if (evidence && evidence.lines && evidence.lines.length) later.push(el("p", "evidence-line", evidence.lines[0]));
-  if (accuracy && accuracy.checks) later.push(accuracyPanel(accuracy));
-  if (role === "assistant" && modelName) {
-    const label = source && source !== "model" ? `${modelName} · filtered summary` : modelName;
-    later.push(el("p", "turn-model", label));
-  }
+  if (status && !counts.length) later.push(status);
   later.forEach((node) => {
     if (stream) node.hidden = true;
     host.append(node);
@@ -244,6 +252,9 @@ function factsShell(wait) {
     section.append(factTable([{ label: wait, value: "" }]));
     side.append(section);
   });
+  const status = el("p", "status is-wait");
+  status.append(el("span", "status-dot"), el("span", "", latestModel.has_key ? "Asking the LLM…" : "LLM off · counts only"));
+  side.append(status);
   return side;
 }
 
@@ -262,7 +273,8 @@ function factsPanel(findings) {
     blocks.forEach((block) => {
       const section = el("section", "fact");
       section.append(el("h3", "", block.agent));
-      const rows = (block.lines || []).flatMap((line) => factRows(block.agent, line));
+      const lines = block.agent === "Reasons" ? (block.lines || []).slice(0, 3) : block.lines || [];
+      const rows = lines.flatMap((line) => factRows(block.agent, line));
       section.append(factTable(rows.length ? rows : [{ label: block.lines[0] || "", value: "" }]));
       side.append(section);
     });
@@ -295,30 +307,22 @@ function factRows(agent, line) {
       const count = line.match(/^([\d,]+)/);
       return [{ label: "Comments", value: count ? count[1] : line, title: line }];
     }
-    return line.replace(/\.$/, "").split(", ").map((part) => {
-      const match = part.trim().match(/^([\d,]+)\s+(.+)$/);
-      if (!match) return { label: part.trim(), value: "", title: line };
-      const name = match[2].replace("short reasons", "Short").replace("position-only", "Position-only");
-      return { label: name.charAt(0).toUpperCase() + name.slice(1), value: match[1], title: line };
-    });
+    const explained = line.match(/([\d,]+) explanations/);
+    return explained ? [{ label: "Explanations", value: explained[1], title: line }] : [];
   }
   if (agent === "Stance") {
     const yes = line.match(/(\d+%) say yes \(([\d,]+)\)/);
     const no = line.match(/([\d,]+) say no/);
-    const mixed = line.match(/([\d,]+) are mixed/);
-    const unsure = line.match(/([\d,]+) are unsure/);
     const clear = line.match(/clear \(([\d,]+) comments\)/);
+    const total = clear ? Number(clear[1].replace(/,/g, "")) : 0;
     const rows = [];
-    if (clear) rows.push({ label: "Clear", value: clear[1], title: line });
-    if (yes) rows.push({ label: "Yes", value: `${yes[2]} · ${yes[1]}`, title: line });
-    if (no) rows.push({ label: "No", value: no[1], title: line });
-    if (mixed) rows.push({ label: "Mixed", value: mixed[1], title: line });
-    if (unsure) rows.push({ label: "Unsure", value: unsure[1], title: line });
+    if (yes) rows.push({ label: "Yes", value: yes[1], title: line });
+    if (no) rows.push({ label: "No", value: total ? `${Math.round((Number(no[1].replace(/,/g, "")) / total) * 100)}%` : no[1], title: line });
     if (rows.length) return rows;
   }
   if (agent === "Reasons") {
     const match = line.match(/^(.+?): ([\d,]+) explanations \((\d+)% of explanations\), plus ([\d,]+) short labels\.$/);
-    if (match) return [{ label: match[1], value: `${match[2]} · ${match[3]}%`, title: line }];
+    if (match) return [{ label: match[1], value: `${match[3]}%`, title: line }];
   }
   return [{ label: line, value: "", title: line }];
 }
@@ -383,18 +387,37 @@ function dashboardTable(dashboard) {
   return table;
 }
 
-function accuracyPanel(accuracy) {
-  const panel = el("section", "accuracy");
-  const title = accuracy.ok ? "Pass" : "Check failed";
-  panel.append(el("p", "accuracy-title", `Accuracy · ${title} · ${accuracy.source}`));
-  if (accuracy.note) panel.append(el("p", "accuracy-note", accuracy.note));
+function statusLine(accuracy, modelName, source, dataset) {
+  const answered = source === "model";
+  const failed = !answered && Boolean(accuracy.note);
+  const state = answered ? "LLM answered" : failed ? "LLM did not respond" : "LLM off";
+  const checks = accuracy.ok ? "checks passed" : "a check failed";
+  const box = document.createElement("details");
+  box.className = `status${answered ? "" : " is-off"}${accuracy.ok ? "" : " is-bad"}`;
+  if (!accuracy.ok) box.open = true;
+  const head = document.createElement("summary");
+  head.append(el("span", "status-dot"), el("span", "", `${state} · ${checks}`));
+  box.append(head);
+  const body = el("div", "status-body");
+  if (modelName) body.append(el("p", "", answered ? modelLabel(modelName) : `${modelLabel(modelName)} · showing the filtered counts`));
+  if (dataset) body.append(el("p", "", `Data · ${dataset}`));
+  if (accuracy.note) body.append(el("p", "", accuracy.note));
   const list = el("ul", "");
   accuracy.checks.forEach((check) => {
-    const item = el("li", check.ok ? "ok" : "bad", `${check.ok ? "Pass" : "Fail"} · ${check.label}. ${check.detail}`);
-    list.append(item);
+    list.append(el("li", check.ok ? "ok" : "bad", `${check.ok ? "Pass" : "Fail"} · ${check.label}. ${check.detail}`));
   });
-  panel.append(list);
-  return panel;
+  body.append(list);
+  box.append(body);
+  return box;
+}
+
+function caveatLine(findings, dashboard) {
+  const evidence = (findings || []).find((block) => block.agent === "Evidence");
+  const line = evidence && evidence.lines && evidence.lines[0];
+  if (!line || line.startsWith("Support is insufficient")) return "";
+  const rest = line.replace(/^Support is enough to summarize the leading reasons\.\s*/, "");
+  if (rest.startsWith("Support is thin") && dashboard && /thin/.test(dashboard.note || "")) return rest.replace(/^Support is thin\.[^.]*\.\s*/, "");
+  return rest;
 }
 
 async function loadLibrary() {
@@ -502,6 +525,7 @@ function openModelMenu() {
 }
 
 function applyHint() {
+  renderLlmStatus();
   if (!latestModel.has_key) {
     hint.textContent = "Answers use the filtered counts until an LLM key is saved in Library.";
     return;
@@ -509,7 +533,58 @@ function applyHint() {
   hint.textContent = listError ? "Live model list unavailable. Showing the saved names." : "";
 }
 
+const PLANNER_LABELS = {
+  off: "Off · rules only",
+  hybrid: "Hybrid · LLM when the rules cannot answer",
+  on: "On · LLM plans every question",
+};
+
+function endpointHost(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url || "not set";
+  }
+}
+
+function llmState() {
+  if (!latestModel.has_key) return "No key · answers use the filtered counts";
+  if (!modelsChecked) return "Checking…";
+  if (listError) return "Unreachable · showing saved model names";
+  return "Ready";
+}
+
+function renderLlmStatus() {
+  const list = document.getElementById("llm-status");
+  if (!list) return;
+  const keys = latestModel.keys || [];
+  const keyText = keys.length
+    ? keys.map((key) => {
+        const hint = key.hint ? ` ••••${key.hint}` : " saved";
+        return `${key.name} in ${key.source}${hint}${key.in_use ? " (in use)" : ""}`;
+      })
+    : ["None saved"];
+  const planner = latestModel.planner || "off";
+  const rows = [
+    ["LLM", modelLabel(chatModel.value || latestModel.model) || "None chosen"],
+    ["Endpoint", endpointHost(latestModel.base_url)],
+    ["Status", llmState()],
+    ["Planner", PLANNER_LABELS[planner] || planner],
+    ["Keys", keyText],
+  ];
+  list.replaceChildren();
+  rows.forEach(([term, value]) => {
+    const row = el("div", "llm-status-row");
+    row.append(el("dt", "", term));
+    const detail = document.createElement("dd");
+    [].concat(value).forEach((line) => detail.append(el("span", "", line)));
+    row.append(detail);
+    list.append(row);
+  });
+}
+
 function sideStatus() {
+  renderLlmStatus();
   const model = modelLabel(latestModel.model);
   document.getElementById("side-status").textContent = latestModel.has_key
     ? `${libraryName} · ${model}`
@@ -519,6 +594,7 @@ function sideStatus() {
 async function loadModels() {
   const payload = await fetch("/api/models").then((item) => item.json());
   listError = payload.error || "";
+  modelsChecked = true;
   modelNames = payload.models || [];
   const current = chatModel.value || payload.model;
   chatModel.replaceChildren();
@@ -547,7 +623,7 @@ async function loadHistory() {
     const button = el("button", chat.id === currentId ? "history-item is-on" : "history-item");
     button.type = "button";
     button.append(el("span", "history-title", chat.title));
-    const meta = [modelLabel(chat.model), formatWhen(chat.updated)].filter(Boolean).join(" · ");
+    const meta = [datasetLabel(chat.dataset), modelLabel(chat.model), formatWhen(chat.updated)].filter(Boolean).join(" · ");
     if (meta) button.append(el("span", "history-meta", meta));
     button.addEventListener("click", () => openChat(chat.id));
     const remove = el("button", "history-delete");
@@ -584,9 +660,12 @@ async function openChat(id) {
   turns.forEach((turn) => {
     messages.push(turn);
     if (turn.role === "user") addTurn("user", turn.content);
-    else addTurn("assistant", turn.content, turn.quotes, turn.accuracy, turn.findings, turn.dashboard, turn.model, turn.source);
+    else addTurn("assistant", turn.content, turn.quotes, turn.accuracy, turn.findings, turn.dashboard, turn.model, turn.source, { dataset: turn.dataset || chat.dataset });
   });
   if (chat.model) setChatModel(chat.model);
+  dataHint.textContent = chat.dataset && libraryName && chat.dataset !== libraryName
+    ? `This chat used ${chat.dataset}. New questions here use ${libraryName}.`
+    : "";
   syncFrame();
   setView("chat");
   loadHistory();
@@ -693,11 +772,134 @@ document.getElementById("model-list").addEventListener("keydown", (event) => {
     rows[Math.max(index - 1, 0)]?.focus();
   }
 });
+function datasetLabel(name) {
+  return String(name || "").replace(/\.csv$/i, "");
+}
+
+async function loadDatasets() {
+  const payload = await fetch("/api/datasets").then((item) => item.json());
+  datasets = payload.datasets || [];
+  datasetId = payload.current || "";
+  renderDatasetMenu();
+}
+
+function renderDatasetMenu() {
+  const current = datasets.find((item) => item.id === datasetId);
+  const name = current ? current.name : libraryName;
+  document.getElementById("data-current").textContent = datasetLabel(name) || "No data";
+  dataButton.title = current ? `${current.name} · ${current.comments.toLocaleString()} comments` : name || "";
+  const list = document.getElementById("data-options");
+  list.replaceChildren();
+  datasets.forEach((item) => {
+    const on = item.id === datasetId;
+    const row = el("button", on ? "data-option is-on" : "data-option");
+    row.type = "button";
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", on ? "true" : "false");
+    row.append(el("span", "model-option-name", datasetLabel(item.name)));
+    const where = item.id === "upload" ? " · imported in Library" : "";
+    row.append(el("span", "model-option-id", `${item.comments.toLocaleString()} comments${where}`));
+    row.addEventListener("click", () => chooseDataset(item.id));
+    list.append(row);
+  });
+  document.getElementById("data-note").textContent = datasets.length > 1
+    ? "Switching starts a new chat."
+    : "To add data, put a CSV with a cleaned_text or response_text column in the project folder or datasets/.";
+}
+
+async function openDatasetMenu() {
+  if (dataButton.disabled) return;
+  closeModelMenu();
+  const panel = document.getElementById("data-list");
+  panel.hidden = false;
+  dataButton.setAttribute("aria-expanded", "true");
+  try {
+    await loadDatasets();
+  } catch {
+    document.getElementById("data-note").textContent = "The dataset list could not be read.";
+  }
+  if (panel.hidden) return;
+  const selected = panel.querySelector(".data-option.is-on") || panel.querySelector(".data-option");
+  if (selected) selected.focus();
+}
+
+function closeDatasetMenu() {
+  document.getElementById("data-list").hidden = true;
+  dataButton.setAttribute("aria-expanded", "false");
+}
+
+async function chooseDataset(id) {
+  closeDatasetMenu();
+  dataButton.focus();
+  if (id === datasetId || send.disabled) return;
+  const item = datasets.find((entry) => entry.id === id);
+  dataButton.disabled = true;
+  send.disabled = true;
+  dataHint.textContent = `Loading ${item ? item.name : "the dataset"}…`;
+  try {
+    const response = await fetch("/api/datasets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    });
+    const payload = await response.json();
+    if (!response.ok) {
+      dataHint.textContent = payload.error || "That dataset could not be loaded.";
+      return;
+    }
+    datasets = payload.datasets || datasets;
+    datasetId = payload.current || id;
+    libraryName = payload.library.name;
+    latestModel = payload.library.model;
+    renderLibrary(payload.library);
+    renderDatasetMenu();
+    const switched = !document.getElementById("chat").hidden;
+    if (switched) newChat();
+    dataHint.textContent = `Now using ${payload.library.name} · ${payload.library.n.toLocaleString()} comments.${switched ? " Started a new chat." : ""}`;
+  } catch {
+    dataHint.textContent = "The server did not answer. Check that it is still running.";
+  } finally {
+    dataButton.disabled = false;
+    send.disabled = false;
+    dataButton.focus();
+  }
+}
+
+dataButton.addEventListener("click", () => {
+  if (document.getElementById("data-list").hidden) openDatasetMenu();
+  else closeDatasetMenu();
+});
+dataButton.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    openDatasetMenu();
+  }
+});
+document.getElementById("data-list").addEventListener("keydown", (event) => {
+  const rows = [...document.querySelectorAll(".data-option")];
+  const index = rows.indexOf(document.activeElement);
+  if (event.key === "Escape") {
+    closeDatasetMenu();
+    dataButton.focus();
+  } else if (event.key === "ArrowDown") {
+    event.preventDefault();
+    rows[Math.min(index + 1, rows.length - 1)]?.focus();
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    rows[Math.max(index - 1, 0)]?.focus();
+  } else if (event.key === "Home" || event.key === "End") {
+    event.preventDefault();
+    rows[event.key === "Home" ? 0 : rows.length - 1]?.focus();
+  }
+});
+
 document.addEventListener("click", (event) => {
   if (!event.target.closest(".model-menu")) closeModelMenu();
+  if (!event.target.closest(".data-menu")) closeDatasetMenu();
 });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") closeModelMenu();
+  if (event.key === "Escape") closeDatasetMenu();
 });
 
 document.getElementById("eval-form").addEventListener("submit", (event) => {
@@ -913,6 +1115,7 @@ async function importFile(file) {
   latestModel = payload.model;
   renderLibrary(payload);
   renderModel(payload.model, false);
+  loadDatasets().catch(() => renderDatasetMenu());
 }
 
 document.getElementById("settings").addEventListener("submit", async (event) => {
@@ -947,6 +1150,7 @@ async function saveSettings(body, options) {
   const library = await fetch("/api/library").then((item) => item.json());
   libraryName = library.name;
   latestModel = library.model;
+  if (!silent) modelsChecked = false;
   sideStatus();
   applyHint();
   if (!silent) loadModels();
@@ -961,6 +1165,6 @@ function setGreeting() {
 
 setGreeting();
 
-loadLibrary().then(loadModels).then(loadHistory).catch(() => {
+loadLibrary().then(loadDatasets).then(loadModels).then(loadHistory).catch(() => {
   hint.textContent = "The page could not finish loading. Check that the server is running.";
 });

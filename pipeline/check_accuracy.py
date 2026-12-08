@@ -41,8 +41,10 @@ CASES = [
         "id": "level-compare",
         "question": "How do undergraduate and graduate students differ?",
         "support": "enough",
+        "mode": "compare",
         "slices": 2,
         "quotes": True,
+        "chart": "Undergraduates and Graduates",
     },
     {
         "id": "no-advantage",
@@ -50,18 +52,92 @@ CASES = [
         "support": "enough",
         "lead": "parity",
         "quotes": True,
+        "chart": "No real difference among the reasons",
     },
     {
         "id": "starting-salary",
         "question": "What is the average starting salary?",
-        "support": "insufficient",
-        "quotes": False,
+        "support": "enough",
+        "basis": "mentions",
+        "quotes": True,
+        "chart": "comments that mention salary",
     },
     {
         "id": "law-2016",
         "question": "What do law students in 2016 say about their advantage?",
         "support": "insufficient",
         "quotes": False,
+        "chart": None,
+    },
+]
+
+# Wording checks for the parser. They run in the terminal and stay out of the
+# six-question evaluation set.
+WORDING_CASES = [
+    {
+        "question": "most cited benefit by graduate vs undergraduate",
+        "support": "enough",
+        "mode": "compare",
+        "slices": 2,
+        "quotes": True,
+        "chart": "Graduates and Undergraduates",
+    },
+    {
+        "question": "What's the most cited benifite of northeastern education and present that by graduate vs undergragudate",
+        "support": "enough",
+        "mode": "compare",
+        "slices": 2,
+        "quotes": True,
+        "chart": "Graduates and Undergraduates",
+    },
+    {
+        "question": "What's the main reason students feel they have an advantage?",
+        "support": "enough",
+        "lead": "coop",
+        "quotes": True,
+        "chart": "Reasons in the explanations",
+    },
+    {
+        "question": "What do employers say about Northeastern students?",
+        "support": "enough",
+        "basis": "mentions",
+        "quotes": True,
+        "chart": "comments that mention employers",
+    },
+    {
+        "question": "What do students say about co-op pay?",
+        "basis": "mentions",
+        "quotes": True,
+        "chart": "comments that mention co-op pay",
+    },
+    {
+        "question": "What do students say about the Northeastern name and reputation?",
+        "support": "enough",
+        "lead": "reputation",
+        "quotes": True,
+        "chart": "Name and reputation among the reasons",
+    },
+    {
+        "question": "What percent say yes in CPS?",
+        "mode": "stance",
+        "chart": "Opening position · CPS",
+    },
+    {
+        "question": "yes",
+        "support": "enough",
+        "chart": "Reasons in the explanations",
+    },
+    {
+        "question": "asdf qwerty",
+        "support": "insufficient",
+        "quotes": False,
+        "chart": None,
+    },
+    {
+        "question": "What do students in 2015 say?",
+        "support": "insufficient",
+        "quotes": False,
+        "chart": None,
     },
 ]
 
@@ -74,6 +150,24 @@ REFUSAL = (
     "insufficient",
     "cannot say",
     "can't say",
+    "too few",
+)
+
+MENTION_WORDS = (
+    "mention",
+    "mentions",
+    "mentioned",
+    "bring up",
+    "brought up",
+    "refer",
+    "talk about",
+    "discuss",
+    "raise",
+    "cite",
+    "does not count",
+    "doesn't count",
+    "not count",
+    "not a survey",
 )
 
 
@@ -86,7 +180,7 @@ def main() -> int:
 
     records = load()
     by_id = {record.id: record for record in records}
-    cases = CASES
+    cases = CASES + WORDING_CASES
     if args.question:
         cases = [{"question": args.question, "quotes": None}]
 
@@ -121,12 +215,24 @@ def check_packet(result: dict, by_id: dict, case: dict) -> list[str]:
         problems.append(f"support is {result.get('support')}, expected {expected}")
     if case.get("mode") and result.get("mode") != case["mode"]:
         problems.append(f"mode is {result.get('mode')}, expected {case['mode']}")
+    if case.get("basis") and result.get("basis") != case["basis"]:
+        problems.append(f"basis is {result.get('basis')}, expected {case['basis']}")
+    if "chart" in case:
+        from pipeline.chat import _dashboard
+
+        chart = _dashboard(result)
+        title = (chart or {}).get("title") or ""
+        if case["chart"] is None and chart:
+            problems.append(f"expected no chart, found {title!r}")
+        elif case["chart"] and case["chart"].lower() not in title.lower():
+            problems.append(f"chart title is {title!r}, expected it to include {case['chart']!r}")
     slices = result.get("slices") or []
     if case.get("slices") and len(slices) != case["slices"]:
         problems.append(f"{len(slices)} slices, expected {case['slices']}")
     if case.get("lead"):
         themes = (slices[0].get("themes") if slices else None) or []
-        lead = themes[0]["id"] if themes else None
+        focused = [theme for theme in themes if theme.get("focus")]
+        lead = (focused or themes)[0]["id"] if themes else None
         if lead != case["lead"]:
             problems.append(f"leading theme is {lead}, expected {case['lead']}")
     quotes = [quote for piece in slices for quote in piece.get("quotes") or []]
@@ -187,10 +293,13 @@ def check_summary(text: str, result: dict) -> list[str]:
     lowered = text.lower()
     refused = any(phrase in lowered for phrase in REFUSAL)
     support = result.get("support")
+    mentions = result.get("basis") == "mentions"
     if support == "insufficient" and not refused:
         problems.append("the slice is insufficient, but the summary does not say so")
-    if support == "enough" and any(phrase in lowered for phrase in ("don't answer", "do not answer", "does not answer")):
+    if support == "enough" and not mentions and any(phrase in lowered for phrase in ("don't answer", "do not answer", "does not answer")):
         problems.append("the slice has enough comments, but the summary refuses the question")
+    if mentions and support != "insufficient" and not any(word in lowered for word in MENTION_WORDS):
+        problems.append("the figures are comments that mention the topic, but the summary does not say so")
 
     allowed = _numbers(result)
     for blob in [result.get("headline"), *(result.get("paragraphs") or [])]:
@@ -199,6 +308,7 @@ def check_summary(text: str, result: dict) -> list[str]:
         for line in block.get("lines") or []:
             allowed.update(_numbers_in_text(line))
     allowed.update(_numbers_in_text(str(result.get("scope") or "")))
+    allowed.update(_numbers_in_text(str(result.get("note") or "")))
     for piece in result.get("slices") or []:
         allowed.update(_numbers_in_text(str(piece.get("label") or "")))
     for number in _numbers_in_text(text):

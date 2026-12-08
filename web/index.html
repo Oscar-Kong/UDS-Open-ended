@@ -75,6 +75,19 @@
             <label class="sr" for="message">Ask about the advantage comments</label>
             <textarea id="message" rows="1" placeholder="Ask about the advantage comments"></textarea>
             <div class="composer-bar">
+              <div class="data-pick">
+                <span id="data-kicker">Data</span>
+                <div class="data-menu">
+                  <button type="button" class="model-button data-button" id="data-button" aria-haspopup="listbox" aria-expanded="false" aria-controls="data-options" aria-labelledby="data-kicker data-current">
+                    <span id="data-current">Loading…</span>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                  </button>
+                  <div class="model-panel data-panel" id="data-list" hidden>
+                    <div id="data-options" role="listbox" aria-labelledby="data-kicker"></div>
+                    <p class="data-note" id="data-note"></p>
+                  </div>
+                </div>
+              </div>
               <div class="model-pick">
                 <span id="model-kicker">Model</span>
                 <div class="model-menu">
@@ -93,6 +106,7 @@
             </div>
           </form>
           <p class="hint" id="hint"></p>
+          <p class="hint" id="data-hint" role="status"></p>
           </div>
         </div>
       </section>
@@ -113,10 +127,25 @@
           </label>
           <p class="import-status" id="import-status" role="status"></p>
 
+          <details class="csv-format">
+            <summary>CSV format</summary>
+            <p>A UTF-8 CSV with a header row and one comment per row. Column names are not case-sensitive; rows with a blank comment are skipped.</p>
+            <ul>
+              <li><strong>Required:</strong> a comment column named <code>cleaned_text</code>, <code>response_text</code>, <code>response</code>, <code>comment</code>, <code>text</code>, or <code>answer</code>.</li>
+              <li><strong>Optional, for questions by group or year:</strong> <code>COLLEGE_DESC</code> or <code>college</code>; <code>CAMPUS_DESC</code> or <code>campus</code>; <code>STUDENT_LEVEL_DESC</code>, <code>student_level</code>, or <code>level</code>; <code>Year</code> (a number). Also read: <code>Dummy ID</code>/<code>id</code>/<code>response_id</code>, <code>DEGREE_DESC</code>/<code>degree</code>, <code>word_count</code>. A missing column shows as “Not recorded”, and questions by that group find nothing.</li>
+              <li><strong>Where:</strong> import it here, or put it in the project folder or <code>datasets/</code> to pick it from the chat’s Data menu.</li>
+            </ul>
+            <p>Example header: <code class="csv-example">Dummy ID,Year,COLLEGE_DESC,CAMPUS_DESC,STUDENT_LEVEL_DESC,cleaned_text</code></p>
+          </details>
+
           <article class="file-card" id="file-card"></article>
 
           <h2>LLM</h2>
           <p class="lede">Paste a key when you want an LLM to write the short summary. Until then, chat answers come from the filtered counts and quotations. The key stays on this machine.</p>
+          <section class="llm-status" aria-labelledby="llm-status-title">
+            <h3 id="llm-status-title">In use now</h3>
+            <dl id="llm-status" aria-live="polite"></dl>
+          </section>
           <form id="settings" class="settings">
             <label>LLM key
               <input id="api-key" type="password" autocomplete="off" placeholder="Paste the LLM key">
