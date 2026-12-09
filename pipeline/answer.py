@@ -12,7 +12,7 @@ import re
 import unicodedata
 
 from pipeline.corpus import QUESTION, Record
-from pipeline import retrieve
+from pipeline import embeddings, retrieve
 from pipeline.hard_filter import FUNCTION, normalize
 
 # Patterns run on normalized text. Short theme words are whole tokens so
@@ -1976,6 +1976,8 @@ def _quotes(
     cues = residual if residual and not focus else retrieve.cue_terms([pattern.pattern for pattern in patterns])
     query = retrieve.query_terms(question, cues, FUNCTION)
     ranked = retrieve.rank(pool, query, tiebreak, FUNCTION)
+    # Optional local embeddings reorder the top candidates; off, missing, or failing leaves BM25 order.
+    ranked = embeddings.rerank(question, ranked)
     return retrieve.pick(ranked, 3, FUNCTION)
 
 

@@ -10,3 +10,4 @@ data/chats.json
 data/evals.json
 data/models.json
 data/dataset.json
+data/embeddings/

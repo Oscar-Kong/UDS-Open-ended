@@ -682,7 +682,92 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("quote-outside-slice", _quote_outside_slice(records)))
     outcomes.append(("grounding-retry", _grounding_retry(records)))
     outcomes.append(("grounded-fallbacks", _grounded_fallbacks(records)))
+    outcomes.append(("embeddings-optional", _embeddings_optional(records)))
     return outcomes
+
+
+def _embeddings_optional(records) -> list[str]:
+    """Embeddings are off by default; on but not installed, or failing, they leave the BM25
+    quotes; with a working (stub) encoder they reorder quotes only, never counts, and cache under data/."""
+    import tempfile
+
+    from pipeline import answer as answer_module
+    from pipeline import embeddings
+    from pipeline.chat import _findings
+
+    question, expected = RETRIEVAL_CASES[2]
+    problems = []
+    if embeddings.mode() != "off":
+        problems.append(f"embeddings mode is {embeddings.mode()} by default, expected off")
+
+    def ids(result):
+        return [quote["id"] for piece in result["slices"] for quote in piece.get("quotes") or []]
+
+    base = answer_module.answer(records, question)
+    original = embeddings.encoder_factory
+    calls = {"texts": 0}
+
+    class Stub:
+        # A tiny bag-of-words vector over a few cue words: enough to reorder candidates.
+        words = ["network", "alumni", "connection", "employer", "khoury", "job"]
+
+        def encode(self, texts, normalize_embeddings=True):
+            calls["texts"] += len(texts)
+            return [[float(text.lower().count(word)) for word in self.words] + [0.1] for text in texts]
+
+    def broken(name):
+        raise ImportError("sentence_transformers is not installed")
+
+    class Failing:
+        def encode(self, texts, normalize_embeddings=True):
+            raise RuntimeError("model crashed")
+
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            embeddings.encoder_factory = broken
+            embeddings.configure("local", cache_dir=folder)
+            if ids(answer_module.answer(records, question)) != expected:
+                problems.append("embeddings on but not installed changed the quotes")
+            if embeddings.status() != "unavailable":
+                problems.append(f"status is {embeddings.status()} when the package is missing, expected unavailable")
+
+            embeddings.configure("off")
+            embeddings.encoder_factory = lambda name: Failing()
+            embeddings.configure("local", cache_dir=folder, model="failing-model")
+            if ids(answer_module.answer(records, question)) != expected:
+                problems.append("a failing embedding model changed the quotes")
+
+            embeddings.encoder_factory = lambda name: Stub()
+            embeddings.configure("local", cache_dir=folder, model="stub-model")
+            ranked = answer_module.answer(records, question)
+            if _findings(ranked) != _findings(base):
+                problems.append("embeddings changed the counted lines")
+            for left, right in zip(ranked["slices"], base["slices"]):
+                if {key: left[key] for key in ("n", "kept", "buckets", "stance", "themes")} != {
+                    key: right[key] for key in ("n", "kept", "buckets", "stance", "themes")
+                }:
+                    problems.append("embeddings changed a slice's counts")
+            by_id = {record.id: record for record in records}
+            for piece in ranked["slices"]:
+                for quote in piece.get("quotes") or []:
+                    if quote["id"] not in piece["members"] or by_id[quote["id"]].bucket != "pass":
+                        problems.append(f"re-ranked quote {quote['id']} is not an explanation from the slice")
+            if ids(ranked) == expected:
+                problems.append("a working encoder did not change the quote order")
+            cached = list(Path(folder).glob("stub-model.json"))
+            if not cached:
+                problems.append("vectors were not cached")
+            before = calls["texts"]
+            answer_module.answer(records, question)
+            if calls["texts"] - before > 1:
+                problems.append("cached vectors were encoded again")
+    finally:
+        embeddings.encoder_factory = original
+        embeddings.configure("off", cache_dir=None)
+        embeddings._state["cache_dir"] = None
+    if ids(answer_module.answer(records, question)) != expected:
+        problems.append("turning embeddings off did not restore the BM25 quotes")
+    return problems
 
 
 def _quote_outside_slice(records) -> list[str]:

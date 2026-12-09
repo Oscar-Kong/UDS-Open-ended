@@ -115,6 +115,24 @@ python3 scripts/compare_planner.py --runs 3 --summaries 30
 python3 scripts/compare_planner.py --fallback
 ```
 
+## Local embeddings (optional, off by default)
+
+Quotations are chosen by BM25 (see above) and need nothing extra. Local embeddings can reorder the top 20 of those candidates by how close their meaning is to the question. They only change which quotations are shown. They never change a count, and quotations stay explanations from the counted slice.
+
+To turn them on:
+
+```bash
+pip install sentence-transformers
+```
+
+Then add this line to `.env` and restart `python3 app.py`:
+
+```
+EMBEDDINGS=local
+```
+
+`EMBEDDINGS_MODEL` picks another sentence-transformers model (the default is `sentence-transformers/all-MiniLM-L6-v2`). The model runs on this machine. The first run downloads the model files; comment text is never sent anywhere. There is no outside-endpoint option. Vectors are cached in `data/embeddings/` (git-ignored), so each comment is embedded once. If the setting is off, the package is missing, or the model fails, the app silently uses the BM25 order. `/api/settings` reports `embeddings` as `off`, `local`, or `unavailable`.
+
 ## Stages after this
 
 1. Embed the explanation bucket with a small local model (`bge-small-en-v1.5` or MiniLM), after collapsing duplicate wording. Cluster, and split the co-op cluster.

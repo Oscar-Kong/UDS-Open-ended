@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import re
 import threading
 import urllib.error
@@ -21,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from pipeline import embeddings
 from pipeline.chat import chat_title, reply
 from pipeline.corpus import DATA_PATH, QUESTION, load, load_reader
 from pipeline.datasets import UPLOAD_ID, Datasets
@@ -154,6 +156,15 @@ def load_env(path: Path) -> dict[str, str]:
 
 ENV_KEY_NAMES = ("LLM_API_KEY", "DASH_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_API_KEY")
 CONNECTIONS_PATH = DATA / "connections.json"
+
+
+def _env_embeddings() -> str:
+    """EMBEDDINGS=off (default) or local. Local re-ranks quotations only, and only if installed."""
+    env = load_env(ROOT / ".env")
+    mode = env.get("EMBEDDINGS") or os.environ.get("EMBEDDINGS") or "off"
+    model = env.get("EMBEDDINGS_MODEL") or os.environ.get("EMBEDDINGS_MODEL")
+    embeddings.configure(mode, cache_dir=DATA / "embeddings", model=model)
+    return embeddings.status()
 
 
 def _env_planner() -> str:
@@ -337,6 +348,7 @@ def load_settings() -> dict:
         "base_url": (conn.get("base_url") or DEFAULT_SETTINGS["base_url"]).rstrip("/"),
         "model": conn.get("model") or DEFAULT_SETTINGS["model"],
         "planner": _env_planner(),
+        "embeddings": _env_embeddings(),
     }
 
 
@@ -368,6 +380,7 @@ def public_settings(settings: dict | None = None) -> dict:
         "base_url": settings.get("base_url") or DEFAULT_SETTINGS["base_url"],
         "model": settings.get("model") or DEFAULT_SETTINGS["model"],
         "planner": settings.get("planner") or DEFAULT_SETTINGS["planner"],
+        "embeddings": settings.get("embeddings") or "off",
         "keys": keys,
         "connection": active["name"] if active else "",
         "location": active["location"] if active else "",
@@ -792,6 +805,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    _env_embeddings()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     name, records = LIBRARY.snapshot()
     print(f"Library: {name} ({len(records):,} comments)")
