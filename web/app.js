@@ -91,34 +91,51 @@ starters.addEventListener("click", (event) => {
   if (button) ask(button.textContent);
 });
 
-async function ask(text) {
+// edit: { turn, answer, saved } when the last question is being replaced in place.
+async function ask(text, edit = null) {
   const question = text.trim();
   if (!question || send.disabled) return;
   const token = viewToken;
   const requestChat = currentId;
   const chosenModel = chatModel.value;
-  message.value = "";
-  message.style.height = "auto";
   empty.hidden = true;
   starters.hidden = true;
+  clearEditButtons();
+  if (edit) {
+    // The old answer is replaced, not appended: it leaves now and the new one takes its place.
+    edit.turn.querySelector(".bubble").textContent = question;
+    edit.answer.remove();
+    messages.splice(-2, 2);
+  } else {
+    message.value = "";
+    message.style.height = "auto";
+    addTurn("user", question);
+  }
   messages.push({ role: "user", content: question });
-  addTurn("user", question);
   const pending = addPending();
   send.disabled = true;
   dataButton.disabled = true;
   closeDatasetMenu();
   dataHint.textContent = "";
+  const undoEdit = (reason) => {
+    // A rejected or failed edit leaves the saved chat as it was, so the screen goes back too.
+    edit.turn.querySelector(".bubble").textContent = edit.saved[0].content;
+    edit.turn.after(edit.answer);
+    messages.splice(-1, 1, ...edit.saved);
+    dataHint.textContent = reason;
+  };
   try {
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: question, model: chosenModel, chat_id: requestChat }),
+      body: JSON.stringify({ message: question, model: chosenModel, chat_id: requestChat, ...(edit ? { replace_last: true } : {}) }),
     });
     const payload = await response.json();
     if (token !== viewToken) return;
     pending.remove();
     if (!response.ok) {
-      addTurn("assistant", payload.error || "The question did not go through.");
+      if (edit) undoEdit(payload.error || "The edit did not go through.");
+      else addTurn("assistant", payload.error || "The question did not go through.");
       return;
     }
     currentId = payload.chat_id;
@@ -127,13 +144,102 @@ async function ask(text) {
   } catch (error) {
     if (token !== viewToken) return;
     pending.remove();
-    addTurn("assistant", "The server did not answer. Check that it is still running.");
+    if (edit) undoEdit("The server did not answer. Check that it is still running.");
+    else addTurn("assistant", "The server did not answer. Check that it is still running.");
   } finally {
     send.disabled = false;
     dataButton.disabled = false;
     loadHistory();
-    if (token === viewToken) message.focus();
+    if (token === viewToken) {
+      refreshEditButton();
+      if (!edit) message.focus();
+    }
   }
+}
+
+// Edit the last question: only the last saved question, only while no answer is pending.
+function clearEditButtons() {
+  thread.querySelectorAll(".edit-question").forEach((node) => node.remove());
+}
+
+function refreshEditButton() {
+  clearEditButtons();
+  const n = messages.length;
+  const saved = n >= 2 && messages[n - 2].role === "user" && messages[n - 1].role === "assistant";
+  if (send.disabled || !currentId || !saved || thread.querySelector(".turn.is-editing")) return;
+  const turns = Array.from(thread.querySelectorAll(".turn"));
+  const answer = turns[turns.length - 1];
+  const turn = turns[turns.length - 2];
+  if (!answer || !turn || !answer.classList.contains("assistant") || !turn.classList.contains("user")) return;
+  const button = el("button", "edit-question");
+  button.type = "button";
+  button.title = "Edit question";
+  button.setAttribute("aria-label", "Edit your last question");
+  button.append(icon("M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4"));
+  button.addEventListener("click", () => startEdit(turn, answer));
+  turn.prepend(button);
+}
+
+function startEdit(turn, answer) {
+  if (send.disabled) return;
+  const bubble = turn.querySelector(".bubble");
+  const saved = messages.slice(-2).map((item) => ({ ...item }));
+  clearEditButtons();
+  turn.classList.add("is-editing");
+  bubble.hidden = true;
+  const box = el("div", "edit-box");
+  const input = document.createElement("textarea");
+  input.className = "edit-input";
+  input.rows = 2;
+  input.value = saved[0].content;
+  const help = el("p", "edit-help", "Enter resends · Shift+Enter adds a line · Escape cancels");
+  help.id = `edit-help-${Date.now()}`;
+  input.setAttribute("aria-label", "Edit your question");
+  input.setAttribute("aria-describedby", help.id);
+  const actions = el("div", "edit-actions");
+  const cancel = el("button", "edit-cancel", "Cancel");
+  cancel.type = "button";
+  const resend = el("button", "edit-resend", "Resend");
+  resend.type = "button";
+  actions.append(cancel, resend);
+  box.append(input, help, actions);
+  turn.append(box);
+  const close = () => {
+    box.remove();
+    bubble.hidden = false;
+    turn.classList.remove("is-editing");
+  };
+  const stop = () => {
+    close();
+    refreshEditButton();
+    const again = turn.querySelector(".edit-question");
+    if (again) again.focus();
+  };
+  const go = () => {
+    const text = input.value.trim();
+    if (!text || send.disabled) return;
+    close();
+    ask(text, { turn, answer, saved });
+  };
+  const fit = () => {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 220) + "px";
+  };
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      go();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      stop();
+    }
+  });
+  input.addEventListener("input", fit);
+  cancel.addEventListener("click", stop);
+  resend.addEventListener("click", go);
+  fit();
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
 }
 
 function addPending() {
@@ -928,6 +1034,7 @@ async function openChat(id) {
     else addTurn("assistant", turn.content, turn.quotes, turn.accuracy, turn.findings, turn.dashboard, turn.model, turn.source, { dataset: turn.dataset || chat.dataset });
   });
   if (chat.model) setChatModel(chat.model);
+  refreshEditButton();
   dataHint.textContent = chat.dataset && libraryName && chat.dataset !== libraryName
     ? `This chat used ${chat.dataset}. New questions here use ${libraryName}.`
     : "";

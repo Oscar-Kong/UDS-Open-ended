@@ -301,7 +301,24 @@ main {
   width: min(740px, 100%);
   margin: 0 auto var(--space-lg);
 }
-.turn.user { justify-content: flex-end; }
+.turn.user { justify-content: flex-end; align-items: flex-start; gap: 4px; }
+/* Edit the last question (step 3b): a 44px pencil button, then an inline editor. */
+.edit-question {
+  flex: none; width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; border: 0; border-radius: 2px; color: var(--color-subtle); cursor: pointer; padding: 0;
+}
+.edit-question:hover { color: var(--color-foreground); background: var(--color-muted); }
+.turn.user.is-editing { flex-direction: column; align-items: flex-end; }
+.edit-box { width: min(36rem, 100%); display: flex; flex-direction: column; gap: 8px; }
+.edit-input {
+  width: 100%; min-height: 44px; resize: vertical; font: inherit; font-size: 15px; line-height: 1.5;
+  padding: 12px 16px; border: 1px solid var(--color-foreground); border-radius: 2px; background: white; color: var(--color-foreground);
+}
+.edit-help { margin: 0; font-size: 13px; color: var(--color-subtle); }
+.edit-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.edit-actions button { min-height: 44px; min-width: 44px; padding: 0 16px; border-radius: 2px; font: inherit; font-size: 15px; cursor: pointer; }
+.edit-cancel { background: white; color: var(--color-foreground); border: 1px solid var(--color-border); }
+.edit-resend { background: var(--color-primary); color: var(--color-on-primary); border: 1px solid var(--color-primary); }
 .turn.assistant { flex-direction: column; align-items: stretch; }
 .turn.assistant.has-facts {
   display: grid;
