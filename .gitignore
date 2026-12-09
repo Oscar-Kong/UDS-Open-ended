@@ -3,6 +3,7 @@
 __pycache__/
 .ipynb_checkpoints/
 data/model.json
+data/connections.json
 data/library.csv
 data/library.json
 data/chats.json

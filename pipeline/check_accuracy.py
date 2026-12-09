@@ -398,7 +398,80 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("spelled-retry", _spelled_retry(records)))
     outcomes.append(("failure-reasons", _failure_reasons()))
     outcomes.append(("provider-requests", _provider_requests()))
+    outcomes.append(("connections", _connections()))
     return outcomes
+
+
+def _connections():
+    """Saved connections migrate, switch, guard the last one, and never expose a key."""
+    import json as _json
+    import tempfile
+    from app import Connections, _public_connection, is_local_endpoint
+
+    problems = []
+
+    # Location is read from the endpoint, and the key is never returned in full.
+    pub = _public_connection(
+        {"id": "x", "name": "Gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+         "model": "gemini-2.0-flash", "api_key": "AIzaSECRETKEY123"},
+        True,
+    )
+    if pub["location"] != "remote":
+        problems.append("a googleapis endpoint should be remote, got " + repr(pub["location"]))
+    if pub["hint"] != "Y123":
+        problems.append("the hint should be the last four characters, got " + repr(pub["hint"]))
+    if "api_key" in pub or "AIzaSECRETKEY123" in _json.dumps(pub):
+        problems.append("the key leaked through _public_connection")
+    local = _public_connection(
+        {"id": "y", "name": "Ollama", "base_url": "http://localhost:11434/v1", "model": "gemma3:4b", "api_key": ""},
+        False,
+    )
+    if local["location"] != "local":
+        problems.append("a localhost endpoint should be local, got " + repr(local["location"]))
+    if not is_local_endpoint("http://127.0.0.1:1234/v1") or is_local_endpoint("https://api.openai.com/v1"):
+        problems.append("is_local_endpoint misread an endpoint")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Connections(Path(tmp) / "connections.json")
+
+        # A fresh store seeds exactly one connection and marks it active.
+        first = store.public()
+        if len(first["connections"]) != 1:
+            problems.append("a new store should seed one connection, got " + str(len(first["connections"])))
+        if first["active"] != first["connections"][0]["id"]:
+            problems.append("the seeded connection should be active")
+
+        # Adding makes the new connection active; the stored file never holds a key in plain view of the API.
+        after_add = store.add("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai/", "gemini-2.0-flash", "AIzaSECRETKEY123")
+        added = next((c for c in after_add["connections"] if c["name"] == "Gemini"), None)
+        if added is None or not added["in_use"]:
+            problems.append("a newly added connection should be active")
+        if not added or not added["has_key"] or added["hint"] != "Y123":
+            problems.append("the added connection should report a saved key by its last four characters")
+        if "AIzaSECRETKEY123" in _json.dumps(store.public()):
+            problems.append("the key leaked through Connections.public")
+
+        # Switching back changes which connection is in use.
+        seed_id = first["connections"][0]["id"]
+        switched = store.activate(seed_id)
+        if switched["active"] != seed_id:
+            problems.append("activate did not switch the active connection")
+
+        # Editing an endpoint to localhost flips the location to local.
+        edited = store.edit(seed_id, base_url="http://localhost:11434/v1", model="gemma3:4b")
+        seed = next(c for c in edited["connections"] if c["id"] == seed_id)
+        if seed["location"] != "local":
+            problems.append("editing to a localhost endpoint should make it local")
+
+        # Deleting down to one is refused.
+        store.delete(added["id"]) if added else None
+        try:
+            store.delete(seed_id)
+            problems.append("deleting the last connection should be refused")
+        except ValueError:
+            pass
+
+    return problems
 
 
 def _failure_reasons():

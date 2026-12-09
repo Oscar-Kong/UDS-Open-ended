@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -152,77 +153,225 @@ def load_env(path: Path) -> dict[str, str]:
 
 
 ENV_KEY_NAMES = ("LLM_API_KEY", "DASH_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_API_KEY")
+CONNECTIONS_PATH = DATA / "connections.json"
 
 
-def load_settings() -> dict:
+def _env_planner() -> str:
+    env = load_env(ROOT / ".env")
+    return (env.get("LLM_PLANNER") or DEFAULT_SETTINGS["planner"]).strip().lower()
+
+
+def _legacy_settings() -> dict:
+    """The old single setting: .env, then data/model.json. Used once to seed Default."""
     settings = dict(DEFAULT_SETTINGS)
     env = load_env(ROOT / ".env")
     key = next((env[name] for name in ENV_KEY_NAMES if env.get(name)), "")
     if key:
         settings["api_key"] = key
         settings["base_url"] = (
-            env.get("LLM_BASE_URL")
-            or env.get("ANTHROPIC_BASE_URL")
-            or "https://api-llm.dashlab.studio/v1"
+            env.get("LLM_BASE_URL") or env.get("ANTHROPIC_BASE_URL") or "https://api-llm.dashlab.studio/v1"
         ).rstrip("/")
         settings["model"] = env.get("LLM_MODEL") or env.get("ANTHROPIC_MODEL") or "gemma4:31b"
-    if env.get("LLM_PLANNER"):
-        settings["planner"] = env["LLM_PLANNER"].strip().lower()
     if SETTINGS_PATH.is_file():
-        stored = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        try:
+            stored = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            stored = {}
         settings.update({key: stored.get(key, settings[key]) for key in settings})
     return settings
 
 
+def is_local_endpoint(base: str) -> bool:
+    host = urlparse(base or "").hostname or ""
+    return host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+
+
+def _new_connection_id(name: str, taken: set) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", (name or "connection").lower()).strip("-") or "connection"
+    candidate = base
+    suffix = 2
+    while candidate in taken:
+        candidate = f"{base}-{suffix}"
+        suffix += 1
+    return candidate
+
+
+def _public_connection(conn: dict, in_use: bool) -> dict:
+    key = conn.get("api_key") or ""
+    base = conn.get("base_url") or ""
+    return {
+        "id": conn["id"],
+        "name": conn.get("name") or conn["id"],
+        "base_url": base,
+        "model": conn.get("model") or "",
+        "hint": key[-4:] if len(key) >= 12 else "",
+        "has_key": bool(key),
+        "location": "local" if is_local_endpoint(base) else "remote",
+        "in_use": in_use,
+    }
+
+
+class Connections:
+    """Named LLM connections (endpoint, model, key), stored in data/ and git-ignored."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._lock = threading.RLock()
+
+    def _read(self) -> dict | None:
+        if not self.path.is_file():
+            return None
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        conns = data.get("connections")
+        if not isinstance(conns, list) or not conns:
+            return None
+        return data
+
+    def _write(self, data: dict) -> None:
+        DATA.mkdir(exist_ok=True)
+        self.path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _ensure(self) -> dict:
+        data = self._read()
+        if data is None:
+            legacy = _legacy_settings()
+            data = {
+                "active": "default",
+                "connections": [
+                    {
+                        "id": "default",
+                        "name": "Default",
+                        "base_url": legacy["base_url"],
+                        "model": legacy["model"],
+                        "api_key": legacy["api_key"],
+                    }
+                ],
+            }
+            self._write(data)
+        if not any(conn.get("id") == data.get("active") for conn in data["connections"]):
+            data["active"] = data["connections"][0]["id"]
+        return data
+
+    def active(self) -> dict:
+        with self._lock:
+            data = self._ensure()
+            active_id = data["active"]
+            return next((dict(conn) for conn in data["connections"] if conn["id"] == active_id), dict(data["connections"][0]))
+
+    def public(self) -> dict:
+        with self._lock:
+            data = self._ensure()
+            return {
+                "active": data["active"],
+                "connections": [_public_connection(conn, conn["id"] == data["active"]) for conn in data["connections"]],
+            }
+
+    def add(self, name: str, base_url: str, model: str, api_key: str) -> dict:
+        name = (name or "").strip() or "Connection"
+        base_url = (base_url or "").strip().rstrip("/")
+        model = (model or "").strip()
+        if not base_url:
+            raise ValueError("A connection needs an endpoint.")
+        with self._lock:
+            data = self._ensure()
+            cid = _new_connection_id(name, {conn["id"] for conn in data["connections"]})
+            data["connections"].append(
+                {"id": cid, "name": name, "base_url": base_url, "model": model, "api_key": (api_key or "").strip()}
+            )
+            data["active"] = cid
+            self._write(data)
+            return self.public()
+
+    def edit(self, cid: str, **fields) -> dict:
+        with self._lock:
+            data = self._ensure()
+            conn = next((conn for conn in data["connections"] if conn["id"] == cid), None)
+            if conn is None:
+                raise ValueError("That connection is not saved.")
+            if fields.get("name"):
+                conn["name"] = str(fields["name"]).strip()
+            if fields.get("base_url"):
+                conn["base_url"] = str(fields["base_url"]).strip().rstrip("/")
+            if fields.get("model"):
+                conn["model"] = str(fields["model"]).strip()
+            if fields.get("clear_key"):
+                conn["api_key"] = ""
+            elif str(fields.get("api_key") or "").strip():
+                conn["api_key"] = str(fields["api_key"]).strip()
+            self._write(data)
+            return self.public()
+
+    def delete(self, cid: str) -> dict:
+        with self._lock:
+            data = self._ensure()
+            if len(data["connections"]) <= 1:
+                raise ValueError("Keep at least one connection.")
+            data["connections"] = [conn for conn in data["connections"] if conn["id"] != cid]
+            if data["active"] == cid:
+                data["active"] = data["connections"][0]["id"]
+            self._write(data)
+            return self.public()
+
+    def activate(self, cid: str) -> dict:
+        with self._lock:
+            data = self._ensure()
+            if not any(conn["id"] == cid for conn in data["connections"]):
+                raise ValueError("That connection is not saved.")
+            data["active"] = cid
+            self._write(data)
+            return self.public()
+
+
+CONNECTIONS = Connections(CONNECTIONS_PATH)
+
+
+def load_settings() -> dict:
+    conn = CONNECTIONS.active()
+    return {
+        "api_key": conn.get("api_key") or "",
+        "base_url": (conn.get("base_url") or DEFAULT_SETTINGS["base_url"]).rstrip("/"),
+        "model": conn.get("model") or DEFAULT_SETTINGS["model"],
+        "planner": _env_planner(),
+    }
+
+
 def save_settings(incoming: dict) -> dict:
-    current = load_settings()
-    if incoming.get("clear_key"):
-        current["api_key"] = ""
-    elif str(incoming.get("api_key") or "").strip():
-        current["api_key"] = str(incoming["api_key"]).strip()
-    if incoming.get("base_url"):
-        current["base_url"] = str(incoming["base_url"]).strip().rstrip("/")
-    if incoming.get("model"):
-        current["model"] = str(incoming["model"]).strip()
-    DATA.mkdir(exist_ok=True)
-    stored = {key: value for key, value in current.items() if key != "planner"}
-    SETTINGS_PATH.write_text(json.dumps(stored), encoding="utf-8")
-    return public_settings(current)
+    """Back-compatible: edit the active connection (used by the model menu and the LLM form)."""
+    active = CONNECTIONS.active()
+    CONNECTIONS.edit(
+        active["id"],
+        name=incoming.get("name"),
+        base_url=incoming.get("base_url"),
+        model=incoming.get("model"),
+        api_key=incoming.get("api_key"),
+        clear_key=incoming.get("clear_key"),
+    )
+    return public_settings()
 
 
 def public_settings(settings: dict | None = None) -> dict:
     settings = settings or load_settings()
+    conns = CONNECTIONS.public()
+    active = next((conn for conn in conns["connections"] if conn["in_use"]), None)
+    keys = [
+        {"name": conn["name"], "source": "connection", "hint": conn["hint"], "in_use": conn["in_use"]}
+        for conn in conns["connections"]
+        if conn["has_key"]
+    ]
     return {
         "has_key": bool(settings.get("api_key")),
         "base_url": settings.get("base_url") or DEFAULT_SETTINGS["base_url"],
         "model": settings.get("model") or DEFAULT_SETTINGS["model"],
         "planner": settings.get("planner") or DEFAULT_SETTINGS["planner"],
-        "keys": key_inventory(settings.get("api_key") or ""),
+        "keys": keys,
+        "connection": active["name"] if active else "",
+        "location": active["location"] if active else "",
     }
-
-
-def key_inventory(active: str) -> list[dict]:
-    """Where keys are stored. Never returns a key, only its last four characters."""
-    found = []
-    stored = {}
-    if SETTINGS_PATH.is_file():
-        stored = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
-    if stored.get("api_key"):
-        found.append(("api_key", "data/model.json", stored["api_key"]))
-    env = load_env(ROOT / ".env")
-    found += [(name, ".env", env[name]) for name in ENV_KEY_NAMES if env.get(name)]
-    rows = []
-    in_use = False
-    for name, source, value in found:
-        current = bool(active) and value == active and not in_use
-        in_use = in_use or current
-        rows.append({
-            "name": name,
-            "source": source,
-            "hint": value[-4:] if len(value) >= 12 else "",
-            "in_use": current,
-        })
-    return rows
 
 
 def list_models(settings: dict) -> dict:
@@ -381,6 +530,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/settings":
             self._json(public_settings())
+            return
+        if path == "/api/connections":
+            self._json(CONNECTIONS.public())
             return
         if path == "/api/models":
             self._json(list_models(load_settings()))
@@ -548,6 +700,37 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/settings":
             self._json(save_settings(body))
+            return
+        if path == "/api/connections":
+            action = str(body.get("action") or "")
+            try:
+                if action == "add":
+                    result = CONNECTIONS.add(
+                        str(body.get("name") or ""),
+                        str(body.get("base_url") or ""),
+                        str(body.get("model") or ""),
+                        str(body.get("api_key") or ""),
+                    )
+                elif action == "edit":
+                    result = CONNECTIONS.edit(
+                        str(body.get("id") or ""),
+                        name=body.get("name"),
+                        base_url=body.get("base_url"),
+                        model=body.get("model"),
+                        api_key=body.get("api_key"),
+                        clear_key=body.get("clear_key"),
+                    )
+                elif action == "delete":
+                    result = CONNECTIONS.delete(str(body.get("id") or ""))
+                elif action == "activate":
+                    result = CONNECTIONS.activate(str(body.get("id") or ""))
+                else:
+                    self._json({"error": "Not found"}, 404)
+                    return
+            except ValueError as exc:
+                self._json({"error": str(exc)}, 400)
+                return
+            self._json(result)
             return
         self._json({"error": "Not found"}, 404)
 

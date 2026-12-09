@@ -147,15 +147,25 @@
 
           <article class="file-card" id="file-card"></article>
 
-          <h2>LLM</h2>
-          <p class="lede">Paste a key when you want an LLM to write the short summary. Until then, chat answers come from the filtered counts and quotations. The key stays on this machine.</p>
+          <h2>LLM connections</h2>
+          <p class="lede">Each connection is an endpoint, a model name, and a key. Pick which one answers; the others are kept. Keys stay on this machine and show only their last four characters. Until a connection with a key is active, chat answers come from the filtered counts.</p>
           <section class="llm-status" aria-labelledby="llm-status-title">
             <h3 id="llm-status-title">In use now</h3>
             <dl id="llm-status" aria-live="polite"></dl>
           </section>
+          <div class="conn-pick">
+            <label for="conn-select">Active connection</label>
+            <div class="conn-row">
+              <select id="conn-select"></select>
+              <button type="button" class="solid" id="conn-add">Add</button>
+              <button type="button" id="conn-delete">Delete</button>
+            </div>
+            <p class="conn-location" id="conn-location" role="status"></p>
+          </div>
           <form id="settings" class="settings">
-            <label>LLM key
-              <input id="api-key" type="password" autocomplete="off" placeholder="Paste the LLM key">
+            <p class="conn-form-title" id="conn-form-title">Edit connection</p>
+            <label>Name
+              <input id="conn-name" type="text" autocomplete="off" placeholder="Gemini, Ollama local, Dash">
             </label>
             <label>Endpoint
               <input id="base-url" type="url" value="https://api.openai.com/v1">
@@ -163,9 +173,13 @@
             <label>LLM name
               <input id="model-name" type="text" value="gpt-4o-mini">
             </label>
+            <label>LLM key
+              <input id="api-key" type="password" autocomplete="off" placeholder="Paste the LLM key">
+            </label>
             <div class="settings-row">
-              <button type="submit" class="solid">Save LLM settings</button>
+              <button type="submit" class="solid" id="conn-save">Save connection</button>
               <button type="button" id="clear-key">Remove key</button>
+              <button type="button" id="conn-cancel" hidden>Cancel</button>
             </div>
             <p class="import-status" id="settings-status" role="status"></p>
           </form>

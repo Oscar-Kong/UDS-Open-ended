@@ -780,6 +780,26 @@ textarea {
 .llm-status-row { display: grid; grid-template-columns: 80px 1fr; gap: 8px; padding: 2px 0; }
 .llm-status dt { color: var(--color-subtle); }
 .llm-status dd { margin: 0; font-weight: 700; display: grid; overflow-wrap: anywhere; }
+.conn-pick { display: grid; gap: 8px; max-width: 480px; margin: 4px 0 18px; }
+.conn-pick > label { font-size: 15px; color: var(--color-subtle); }
+.conn-row { display: flex; flex-wrap: wrap; gap: var(--space-sm); align-items: stretch; }
+.conn-row select {
+  flex: 1 1 200px;
+  border: 1px solid var(--color-border);
+  border-radius: 2px;
+  padding: 10px 12px;
+  background: white;
+  color: var(--color-foreground);
+  min-height: 44px;
+  font: inherit;
+}
+#conn-delete { background: white; border: 1px solid var(--color-border); border-radius: 2px; padding: 8px 14px; }
+#conn-delete:hover:not(:disabled) { border-color: var(--color-primary); }
+#conn-delete:disabled { opacity: 0.45; cursor: not-allowed; }
+.conn-location { margin: 0; font-size: 13px; color: var(--color-subtle); }
+.conn-form-title { margin: 0; font-size: 13px; font-weight: 700; color: var(--color-subtle); text-transform: uppercase; letter-spacing: 0.04em; }
+#conn-cancel { background: white; border: 1px solid var(--color-border); border-radius: 2px; padding: 8px 14px; }
+#conn-cancel:hover { border-color: var(--color-primary); }
 .settings { display: grid; gap: 12px; max-width: 480px; }
 .settings label { display: grid; gap: 6px; font-size: 15px; color: var(--color-subtle); }
 .settings input {

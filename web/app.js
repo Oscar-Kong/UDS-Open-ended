@@ -543,6 +543,7 @@ async function loadLibrary() {
   renderLibrary(payload);
   renderModel(payload.model, !modelSynced);
   modelSynced = true;
+  await loadConnections();
 }
 
 function renderLibrary(payload) {
@@ -1241,16 +1242,186 @@ async function importFile(file) {
   loadDatasets().catch(() => renderDatasetMenu());
 }
 
-document.getElementById("settings").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  await saveSettings({
-    api_key: document.getElementById("api-key").value,
-    base_url: document.getElementById("base-url").value,
-    model: document.getElementById("model-name").value,
+let connections = { active: "", connections: [] };
+let connAddMode = false;
+
+async function loadConnections() {
+  const data = await fetch("/api/connections").then((item) => item.json());
+  connections = data && data.connections ? data : { active: "", connections: [] };
+  connAddMode = false;
+  renderConnections();
+}
+
+function activeConnection() {
+  return (connections.connections || []).find((conn) => conn.id === connections.active) || null;
+}
+
+function renderConnections() {
+  const select = document.getElementById("conn-select");
+  if (!select) return;
+  const list = connections.connections || [];
+  select.replaceChildren();
+  list.forEach((conn) => {
+    const place = conn.location === "local" ? "on this laptop" : "outside service";
+    select.add(new Option(`${conn.name} — ${place}`, conn.id));
   });
+  select.value = connAddMode ? "" : connections.active;
+  renderConnLocation();
+  renderConnForm();
+}
+
+function renderConnLocation() {
+  const line = document.getElementById("conn-location");
+  if (!line) return;
+  if (connAddMode) {
+    line.textContent = "A localhost or 127.0.0.1 endpoint runs on this laptop. Any other endpoint sends quotes and counts to an outside service.";
+    return;
+  }
+  const conn = activeConnection();
+  if (!conn) {
+    line.textContent = "";
+    return;
+  }
+  line.textContent = conn.location === "local"
+    ? "Runs on this laptop. Quotes and counts stay on this machine."
+    : "Sends quotes and counts to an outside service.";
+}
+
+function renderConnForm() {
+  const title = document.getElementById("conn-form-title");
+  const nameInput = document.getElementById("conn-name");
+  const baseInput = document.getElementById("base-url");
+  const modelInput = document.getElementById("model-name");
+  const keyInput = document.getElementById("api-key");
+  const cancel = document.getElementById("conn-cancel");
+  const del = document.getElementById("conn-delete");
+  const save = document.getElementById("conn-save");
+  if (!title || !nameInput) return;
+  keyInput.value = "";
+  if (connAddMode) {
+    title.textContent = "New connection";
+    nameInput.value = "";
+    baseInput.value = "https://api.openai.com/v1";
+    modelInput.value = "";
+    keyInput.placeholder = "Paste the LLM key";
+    cancel.hidden = false;
+    del.disabled = true;
+    save.textContent = "Add connection";
+    return;
+  }
+  const conn = activeConnection();
+  if (!conn) return;
+  title.textContent = `Edit \u201c${conn.name}\u201d`;
+  nameInput.value = conn.name;
+  baseInput.value = conn.base_url;
+  modelInput.value = conn.model;
+  keyInput.placeholder = conn.has_key
+    ? `Key saved \u2022\u2022\u2022\u2022${conn.hint} — paste a new one to replace it`
+    : "Paste the LLM key";
+  cancel.hidden = true;
+  del.disabled = (connections.connections || []).length <= 1;
+  save.textContent = "Save connection";
+}
+
+async function postConnection(action, extra) {
+  const status = document.getElementById("settings-status");
+  const response = await fetch("/api/connections", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, ...(extra || {}) }),
+  });
+  const payload = await response.json();
+  if (!response.ok) {
+    if (status) status.textContent = payload.error || "That connection change did not work.";
+    return null;
+  }
+  connections = payload;
+  connAddMode = false;
+  renderConnections();
+  return payload;
+}
+
+async function afterConnectionChange(message) {
+  const library = await fetch("/api/library").then((item) => item.json());
+  libraryName = library.name;
+  latestModel = library.model;
+  renderModel(library.model, true);
+  modelSynced = true;
+  modelsChecked = false;
+  sideStatus();
+  applyHint();
+  await loadModels();
+  renderConnForm();
+  const status = document.getElementById("settings-status");
+  if (status && message) status.textContent = message;
+}
+
+document.getElementById("conn-select").addEventListener("change", async (event) => {
+  const id = event.target.value;
+  if (!id || id === connections.active) return;
+  const payload = await postConnection("activate", { id });
+  if (!payload) {
+    renderConnections();
+    return;
+  }
+  const conn = activeConnection();
+  await afterConnectionChange(conn ? `Now using \u201c${conn.name}\u201d.` : "Connection switched.");
 });
 
-document.getElementById("clear-key").addEventListener("click", () => saveSettings({ clear_key: true }));
+document.getElementById("conn-add").addEventListener("click", () => {
+  connAddMode = true;
+  renderConnections();
+  document.getElementById("settings-status").textContent = "";
+  document.getElementById("conn-name").focus();
+});
+
+document.getElementById("conn-cancel").addEventListener("click", () => {
+  connAddMode = false;
+  renderConnections();
+  document.getElementById("settings-status").textContent = "";
+});
+
+document.getElementById("conn-delete").addEventListener("click", async () => {
+  if (connAddMode) return;
+  const conn = activeConnection();
+  if (!conn) return;
+  const name = conn.name;
+  const payload = await postConnection("delete", { id: conn.id });
+  if (!payload) return;
+  await afterConnectionChange(`Removed \u201c${name}\u201d.`);
+});
+
+document.getElementById("settings").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const fields = {
+    name: document.getElementById("conn-name").value,
+    base_url: document.getElementById("base-url").value,
+    model: document.getElementById("model-name").value,
+    api_key: document.getElementById("api-key").value,
+  };
+  let payload;
+  if (connAddMode) {
+    payload = await postConnection("add", fields);
+  } else {
+    const conn = activeConnection();
+    if (!conn) return;
+    payload = await postConnection("edit", { id: conn.id, ...fields });
+  }
+  if (!payload) return;
+  await afterConnectionChange("Connection saved.");
+});
+
+document.getElementById("clear-key").addEventListener("click", async () => {
+  if (connAddMode) {
+    document.getElementById("api-key").value = "";
+    return;
+  }
+  const conn = activeConnection();
+  if (!conn) return;
+  const payload = await postConnection("edit", { id: conn.id, clear_key: true });
+  if (!payload) return;
+  await afterConnectionChange("Key removed. Chat will use the filtered counts.");
+});
 
 async function saveSettings(body, options) {
   const silent = options && options.silent;
