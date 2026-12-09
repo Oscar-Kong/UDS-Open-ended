@@ -71,7 +71,7 @@ def _planned(records: list[Record], message: str, settings: dict, result: dict) 
     mode = str(settings.get("planner") or "off").strip().lower()
     if mode not in {"hybrid", "on"} or not (settings.get("api_key") or "").strip():
         return result, None
-    if mode == "hybrid" and not needs_plan(message, result):
+    if mode == "hybrid" and not needs_plan(message, result, records):
         return result, {"mode": mode, "used": False, "reason": "rules answered"}
     plan, meta = plan_question(message, settings)
     info = {"mode": mode, "used": False, "seconds": meta["seconds"], "dropped": meta["dropped"]}
@@ -203,6 +203,8 @@ def _with_accuracy(
         accuracy["note"] = note
     if rejected:
         accuracy["rejected"] = True
+    if result.get("read_as"):
+        accuracy["read_as"] = result["read_as"]
     payload["accuracy"] = accuracy
     return payload
 

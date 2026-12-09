@@ -179,6 +179,69 @@ WORDING_CASES = [
         "question": "How many say yes, and how many say no?",
         "headline": "Most students whose comment starts with a clear answer said yes (63%).",
     },
+    # Typos: a near miss of a word the parser reads is corrected and reported.
+    {
+        "question": "How do enginering and khoury students compare?",
+        "mode": "compare",
+        "slices": 2,
+        "read_as": [("enginering", "engineering")],
+    },
+    {
+        "question": "What do students say about netwroking?",
+        "lead": "network",
+        "read_as": [("netwroking", "networking")],
+    },
+    {
+        "question": "What do students say about reputaion?",
+        "lead": "reputation",
+        "read_as": [("reputaion", "reputation")],
+    },
+    {
+        "question": "How do seatle and bostn campus students compare?",
+        "mode": "compare",
+        "slices": 2,
+        "support": "enough",
+        "read_as": [("seatle", "seattle"), ("bostn", "boston")],
+    },
+    {
+        "question": "What do students say about salery?",
+        "basis": "mentions",
+        "chart": "comments that mention salary",
+        "read_as": [("salery", "salary")],
+    },
+    {
+        "question": "What is the averge starting salery?",
+        "support": "insufficient",
+        "chart": None,
+        "refusal": "This survey doesn't include salary data, so I can't give an average starting salary.",
+    },
+    {
+        "question": "What do undergradutes in Bouve say about interships?",
+        "lead": "coop",
+        "scope": "Bouve College of Hlth Sciences · Undergraduates",
+        "read_as": [("undergradutes", "undergraduates"), ("interships", "internships")],
+    },
+    # Words that must stay as written.
+    {
+        "question": "Is the co-op program internal or external?",
+        "read_as": [],
+    },
+    {
+        "question": "What do students say about copyright law?",
+        "scope": "All respondents",
+        "read_as": [],
+    },
+    {
+        "question": "What do CPS and CAMD students say about sciences?",
+        "mode": "compare",
+        "read_as": [],
+    },
+    {
+        "question": "How do students rate co-op?",
+        "lead": "coop",
+        "no_mentions": True,
+        "read_as": [],
+    },
 ]
 
 # Pasted summaries scored without an LLM. "tidy" is the text after
@@ -502,6 +565,14 @@ def check_packet(result: dict, by_id: dict, case: dict) -> list[str]:
             problems.append(f"headline is {headline!r}, expected it to start with {case['refusal']!r}")
         if not result.get("refusal"):
             problems.append("the packet has no refusal sentence")
+    if "read_as" in case:
+        got = [(item["from"], item["to"]) for item in result.get("read_as") or []]
+        if got != list(case["read_as"]):
+            problems.append(f"read the question as {got}, expected {list(case['read_as'])}")
+    if case.get("scope") and not str(result.get("scope") or "").startswith(case["scope"]):
+        problems.append(f"scope is {result.get('scope')!r}, expected it to start with {case['scope']!r}")
+    if case.get("no_mentions") and result.get("basis") == "mentions":
+        problems.append(f"answered from comments that mention {(result.get('mentions') or {}).get('topic')!r}")
     if case.get("headline") and not (result.get("headline") or "").startswith(case["headline"]):
         problems.append(f"headline is {result.get('headline')!r}, expected it to start with {case['headline']!r}")
     slices = result.get("slices") or []

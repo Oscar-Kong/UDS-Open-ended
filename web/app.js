@@ -401,6 +401,10 @@ function statusLine(accuracy, modelName, source, dataset) {
   const body = el("div", "status-body");
   if (modelName) body.append(el("p", "", answered ? modelLabel(modelName) : `${modelLabel(modelName)} · showing the filtered counts`));
   if (dataset) body.append(el("p", "", `Data · ${dataset}`));
+  if (accuracy.read_as && accuracy.read_as.length) {
+    const fixes = accuracy.read_as.map((item) => `“${item.from}” as “${item.to}”`).join(", ");
+    body.append(el("p", "", `Read ${fixes}.`));
+  }
   if (accuracy.note) body.append(el("p", "", accuracy.note));
   const list = el("ul", "");
   accuracy.checks.forEach((check) => {

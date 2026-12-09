@@ -337,7 +337,7 @@ def answer(
         return {
             "error": "Ask a question about the advantage comments.",
         }
-    parsed = _parse(text)
+    parsed = _parse(text, vocabulary(records))
     if plan is not None:
         parsed = _plan_parsed(parsed, plan)
     spec = {
@@ -472,6 +472,8 @@ def answer(
         payload["refusal"] = payload["headline"].split(". ")[0].rstrip(".") + "."
     if note:
         payload["note"] = note
+    if parsed.get("read_as"):
+        payload["read_as"] = parsed["read_as"]
     if plan is not None:
         payload["plan"] = {"source": "llm", **plan}
     payload["scope"] = _scope(spec, groups)
@@ -500,6 +502,7 @@ _REQUEST_WORDS = {
     "specifically", "mainly", "primarily", "mostly", "usual", "often", "frequently", "commonly",
     "also", "still", "even", "ever", "very", "too", "really", "pretty", "quite", "say", "talk",
     "talking", "tell", "telling", "said", "says", "hello", "hey", "thanks", "thank",
+    "rate", "rates", "rated", "rating", "ratings", "rank", "ranked", "feel", "feelings",
 }
 
 
@@ -695,34 +698,123 @@ def _distance_at_most(left: str, right: str, limit: int) -> int | None:
     return distance if distance <= limit else None
 
 
-def _fold_question_typos(normalized: str) -> str:
-    """Correct a near miss of a level or of benefit. Exact words and other topics stay put."""
-    exact = {"undergraduates", "undergraduate", "graduates", "graduate", "benefits", "benefit"}
+# Words a question may misspell that the parser needs to read: groups,
+# places, reasons, and the words that set a comparison or a change.
+_THEME_WORDS = {
+    "coop", "coops", "intern", "interns", "internship", "internships", "experience", "industry", "world",
+    "hands", "network", "networks", "networking", "alumni", "connection", "connections", "reputation",
+    "prestigious", "brand", "recognition", "doors", "resume", "recruiting", "recruiter", "recruiters",
+    "career", "services", "offers", "global", "campus", "campuses", "international", "location",
+    "difference", "unique", "matter", "special", "better", "tuition", "expensive", "debt", "burnout",
+    "stress", "stressful", "professor", "professors", "faculty", "coursework", "curriculum", "salary",
+    "employers", "employer",
+}
+_CHANGE_WORDS = {"change", "changed", "changes", "compare", "compared", "comparison", "differ", "differs",
+                 "different", "differently", "versus", "between"}
+
+
+def _typo_targets() -> set[str]:
+    words = set(_THEME_WORDS) | _CHANGE_WORDS
+    words |= {"undergraduate", "undergraduates", "graduate", "graduates", "students", "student"}
+    for _, aliases in COLLEGES:
+        for alias in aliases:
+            words.update(alias.split())
+    for _, alias in CAMPUSES:
+        words.update(alias.split())
+    words |= {word for word in META_WORDS if len(word) >= 5}
+    return {word for word in words if len(word) >= 4}
+
+
+TYPO_TARGETS = _typo_targets()
+# A word this common in the comments is a real word, never a typo.
+_COMMON_IN_COMMENTS = 10
+# A corpus word this common can be a correction target, so "salery" finds salary.
+_TARGET_IN_COMMENTS = 20
+
+_VOCABULARY: dict[int, tuple[int, dict[str, int]]] = {}
+
+
+def vocabulary(records: list[Record]) -> dict[str, int]:
+    """Word counts across the loaded comments, cached for the current file."""
+    key = id(records)
+    cached = _VOCABULARY.get(key)
+    if cached and cached[0] == len(records):
+        return cached[1]
+    counts: dict[str, int] = {}
+    for record in records:
+        for token in record.normalized.split():
+            counts[token] = counts.get(token, 0) + 1
+    _VOCABULARY.clear()
+    _VOCABULARY[key] = (len(records), counts)
+    return counts
+
+
+def _known_word(token: str) -> bool:
+    from pipeline.hard_filter import LABELS, STANCE
+
+    return (
+        token in TYPO_TARGETS
+        or token in META_WORDS
+        or token in FUNCTION
+        or token in _REQUEST_WORDS
+        or token in STANCE
+        or token in LABELS
+    )
+
+
+def _correction(token: str, counts: dict[str, int] | None) -> str | None:
+    """The word a misspelled question word was meant to be, or None to leave it alone."""
+    if len(token) < 5 or any(character.isdigit() for character in token) or _known_word(token):
+        return None
+    seen = (counts or {}).get(token, 0)
+    if seen >= _COMMON_IN_COMMENTS:
+        return None
+    limit = 1 if len(token) < 7 else 2
+    pool = set(TYPO_TARGETS)
+    if counts:
+        pool |= {word for word, n in counts.items() if n >= _TARGET_IN_COMMENTS and len(word) >= 5}
+    found = []
+    for word in pool:
+        if word[0] != token[0] or abs(len(word) - len(token)) > limit:
+            continue
+        # A longer or shorter form of the same word ("internal", "intern") is a different word.
+        if (word.startswith(token) or token.startswith(word)) and abs(len(word) - len(token)) >= 2:
+            continue
+        distance = _distance_at_most(token, word, limit)
+        if distance is None:
+            continue
+        frequency = (counts or {}).get(word, 0)
+        # A rare word in the comments is only corrected toward a far more common one.
+        if seen and frequency < 20 * seen:
+            continue
+        found.append((distance, 0 if word in TYPO_TARGETS else 1, -frequency, word))
+    if not found:
+        return None
+    found.sort()
+    best = found[0]
+    rivals = [item for item in found[1:] if item[:2] == best[:2] and item[1] == 0]
+    if best[1] == 0 and any(not (r[3].startswith(best[3][:-1]) or best[3].startswith(r[3][:-1])) for r in rivals):
+        return None  # two different targets are equally close: do not guess
+    return best[3]
+
+
+def _fold_question_typos(normalized: str, counts: dict[str, int] | None = None) -> tuple[str, list[dict]]:
+    """Correct near misses of words the parser reads. Known words, short words, and numbers stay put."""
     folded = []
+    read_as = []
     for token in normalized.split():
-        if token in exact or len(token) < 7:
+        fixed = _correction(token, counts)
+        if fixed and fixed != token:
+            folded.append(fixed)
+            if not any(item["from"] == token for item in read_as):
+                read_as.append({"from": token, "to": fixed})
+        else:
             folded.append(token)
-            continue
-        if token.startswith("underg"):
-            best = ""
-            best_distance = 3
-            for target in ("undergraduates", "undergraduate"):
-                distance = _distance_at_most(token, target, 2)
-                if distance is not None and distance < best_distance:
-                    best, best_distance = target, distance
-            folded.append(best or token)
-            continue
-        benefit = ""
-        for target in ("benefits", "benefit"):
-            if _within_one(token, target):
-                benefit = target
-                break
-        folded.append(benefit or token)
-    return " ".join(folded)
+    return " ".join(folded), read_as
 
 
-def _parse(question: str) -> dict:
-    normalized = _fold_question_typos(normalize(_fold_marks(question)))
+def _parse(question: str, counts: dict[str, int] | None = None) -> dict:
+    normalized, read_as = _fold_question_typos(normalize(_fold_marks(question)), counts)
     found = []
     matched_aliases: list[str] = []
     for name, aliases in COLLEGES:
@@ -753,6 +845,8 @@ def _parse(question: str) -> dict:
         consumed.update(alias.split())
     for alias in matched_campuses:
         consumed.update(alias.split())
+    if matched_campuses:
+        consumed.update({"campus", "campuses"})
     if "undergraduate" in levels:
         consumed.update({"undergraduate", "undergraduates", "undergrad", "undergrads"})
     if "graduate" in levels:
@@ -773,6 +867,7 @@ def _parse(question: str) -> dict:
         "year_from": year_from,
         "year_to": year_to,
         "residual": residual,
+        "read_as": read_as,
     }
 
 

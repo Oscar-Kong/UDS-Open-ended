@@ -34,6 +34,7 @@ from pipeline.answer import (  # noqa: E402
     _leftover,
     _parse,
     _short,
+    vocabulary,
 )
 from pipeline.corpus import QUESTION  # noqa: E402
 from pipeline.hard_filter import FUNCTION, normalize  # noqa: E402
@@ -104,7 +105,7 @@ refuse: null, or one of "off_topic" (not about Northeastern students' advantages
 For a question with several parts, plan the main part. A vague question about the survey is mode "themes" with empty lists."""
 
 
-def needs_plan(question: str, result: dict) -> bool:
+def needs_plan(question: str, result: dict, records=None) -> bool:
     """Hybrid trigger: the rules refused (other than a year outside the file), fell back to
     word mentions, or left a word they could not place, such as "campus" or a typo."""
     if result.get("error"):
@@ -113,7 +114,7 @@ def needs_plan(question: str, result: dict) -> bool:
         return result.get("note") != REFUSALS["outside_years"]
     if result.get("basis") == "mentions":
         return True
-    parsed = _parse(question)
+    parsed = _parse(question, vocabulary(records) if records else None)
     focus = _focus_themes(parsed["normalized"])
     return bool(_leftover(parsed["normalized"], focus, parsed["residual"]))
 
