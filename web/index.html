@@ -157,6 +157,39 @@
 
           <article class="file-card" id="file-card"></article>
 
+          <section class="survey-add" id="survey-add" aria-labelledby="survey-add-title">
+            <h2 id="survey-add-title">Add a new survey</h2>
+            <p class="lede">Upload any survey as CSV or Excel (.xlsx), up to 50 MB. It stays on this machine. You then confirm what each column is, choose the question type, and approve the themes to count.</p>
+            <label class="drop drop-small" id="survey-drop">
+              <input id="survey-file" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+              <strong>Upload a survey file</strong>
+              <span>CSV or Excel. One row per response, with a header row.</span>
+            </label>
+            <p class="import-status" id="survey-status" role="status"></p>
+            <form class="survey-map" id="survey-map" hidden>
+              <h3>1. Name the survey</h3>
+              <label>Survey name <input id="survey-name" type="text" autocomplete="off" required></label>
+              <label>Survey question (as respondents saw it)
+                <textarea id="survey-question" rows="2" required></textarea>
+              </label>
+              <h3>2. Question type</h3>
+              <div class="survey-types" id="survey-types" role="radiogroup" aria-label="Question type"></div>
+              <h3>3. Confirm the columns</h3>
+              <p class="lede">Each column shows a few values and a best guess. Change any guess that is wrong. Columns that look like race, gender, ethnicity or sex are never loaded.</p>
+              <div class="map-wrap"><table class="map-table" id="map-table">
+                <thead><tr><th scope="col">Column</th><th scope="col">Sample values</th><th scope="col">Use as</th></tr></thead>
+                <tbody></tbody>
+              </table></div>
+              <p class="import-status" id="survey-map-status" role="status"></p>
+              <div class="survey-actions">
+                <button type="submit" class="solid" id="survey-save">Use this survey</button>
+                <button type="button" id="survey-cancel">Cancel</button>
+              </div>
+            </form>
+            <section class="theme-builder" id="theme-builder" hidden aria-labelledby="theme-builder-title"></section>
+            <div class="survey-list" id="survey-list"></div>
+          </section>
+
           <h2>LLM connections</h2>
           <p class="lede">Each connection is an endpoint, a model name, and a key. Pick which one answers; the others are kept. Keys stay on this machine and show only their last four characters. Until a connection with a key is active, chat answers come from the filtered counts.</p>
           <section class="llm-status" aria-labelledby="llm-status-title">

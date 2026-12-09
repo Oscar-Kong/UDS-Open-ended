@@ -865,7 +865,6 @@ async function loadLibrary() {
   libraryName = payload.name;
   latestModel = payload.model;
   renderLibrary(payload);
-  renderProfile(payload.profile);
   renderModel(payload.model, !modelSynced);
   modelSynced = true;
   await loadConnections();
@@ -912,6 +911,7 @@ function renderLibrary(payload) {
     preview.append(item);
   });
   card.append(preview);
+  renderProfile(payload.profile);
   sideStatus();
   applyHint();
 }
@@ -1332,6 +1332,7 @@ async function loadDatasets() {
   datasets = payload.datasets || [];
   datasetId = payload.current || "";
   renderDatasetMenu();
+  renderSurveyList();
 }
 
 function renderDatasetMenu() {
@@ -1348,7 +1349,7 @@ function renderDatasetMenu() {
     row.setAttribute("role", "option");
     row.setAttribute("aria-selected", on ? "true" : "false");
     row.append(el("span", "model-option-name", datasetLabel(item.name)));
-    const where = item.id === "upload" ? " · imported in Library" : "";
+    const where = item.id === "upload" ? " · imported in Library" : item.survey ? " · uploaded survey" : "";
     row.append(el("span", "model-option-id", `${item.comments.toLocaleString()} comments${where}`));
     row.addEventListener("click", () => chooseDataset(item.id));
     list.append(row);
@@ -1667,6 +1668,188 @@ async function importFile(file) {
   renderLibrary(payload);
   renderModel(payload.model, false);
   loadDatasets().catch(() => renderDatasetMenu());
+}
+
+// Add a new survey (5c): upload, confirm columns and question type, then use it.
+const surveyFile = document.getElementById("survey-file");
+const surveyDrop = document.getElementById("survey-drop");
+const surveyMap = document.getElementById("survey-map");
+let surveyUpload = null;
+
+surveyFile.addEventListener("change", () => {
+  if (surveyFile.files[0]) uploadSurvey(surveyFile.files[0]);
+  surveyFile.value = "";
+});
+["dragover", "dragleave", "drop"].forEach((name) => {
+  surveyDrop.addEventListener(name, (event) => {
+    event.preventDefault();
+    surveyDrop.classList.toggle("is-over", name === "dragover");
+    if (name === "drop" && event.dataTransfer.files[0]) uploadSurvey(event.dataTransfer.files[0]);
+  });
+});
+
+async function uploadSurvey(file) {
+  const status = document.getElementById("survey-status");
+  surveyMap.hidden = true;
+  document.getElementById("theme-builder").hidden = true;
+  status.textContent = `Reading ${file.name}…`;
+  let payload;
+  try {
+    const response = await fetch(`/api/upload?name=${encodeURIComponent(file.name)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+    });
+    payload = await response.json();
+    if (!response.ok) {
+      status.textContent = payload.error || "That file could not be read.";
+      return;
+    }
+  } catch {
+    status.textContent = "The upload did not finish. Check the file size (50 MB at most) and that the app is running.";
+    return;
+  }
+  surveyUpload = payload;
+  status.textContent = `${payload.name}: ${payload.rows.toLocaleString()} rows and ${payload.columns.length} columns. Confirm the details below.`;
+  renderSurveyMap(payload);
+}
+
+function renderSurveyMap(upload) {
+  document.getElementById("survey-name").value = upload.name.replace(/\.(csv|xlsx)$/i, "");
+  document.getElementById("survey-question").value = "";
+  const types = document.getElementById("survey-types");
+  types.replaceChildren();
+  Object.entries(upload.question_types || {}).forEach(([value, label], index) => {
+    const option = el("label");
+    const input = el("input");
+    input.type = "radio";
+    input.name = "survey-type";
+    input.value = value;
+    input.checked = index === 0;
+    option.append(input, document.createTextNode(label));
+    types.append(option);
+  });
+  const body = document.querySelector("#map-table tbody");
+  body.replaceChildren();
+  upload.mapping.forEach((column) => {
+    const row = el("tr", column.sensitive ? "is-sensitive" : "");
+    const name = el("th", "", column.column);
+    name.scope = "row";
+    const samples = el("td", "samples");
+    if (!column.samples.length) samples.append(el("span", "", "(empty)"));
+    column.samples.forEach((value) => samples.append(el("span", "", value)));
+    const use = el("td");
+    const select = el("select");
+    select.dataset.column = column.column;
+    select.setAttribute("aria-label", `Use ${column.column} as`);
+    if (column.sensitive) {
+      select.add(new Option("Not loaded (race, gender, ethnicity or sex)", "ignore"));
+      select.disabled = true;
+    } else {
+      Object.entries(upload.roles).forEach(([value, label]) => select.add(new Option(label, value)));
+      select.value = column.guess;
+    }
+    use.append(select, el("span", "why", column.why));
+    row.append(name, samples, use);
+    body.append(row);
+  });
+  document.getElementById("survey-map-status").textContent = "";
+  surveyMap.hidden = false;
+  document.getElementById("survey-name").focus();
+}
+
+document.getElementById("survey-cancel").addEventListener("click", () => {
+  surveyMap.hidden = true;
+  surveyUpload = null;
+  document.getElementById("survey-status").textContent = "";
+});
+
+surveyMap.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!surveyUpload) return;
+  const status = document.getElementById("survey-map-status");
+  const choices = {};
+  surveyMap.querySelectorAll("select[data-column]").forEach((select) => {
+    choices[select.dataset.column] = select.value;
+  });
+  const type = surveyMap.querySelector("input[name=survey-type]:checked");
+  status.textContent = "Saving the survey…";
+  const button = document.getElementById("survey-save");
+  button.disabled = true;
+  try {
+    const response = await fetch("/api/survey", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "create",
+        upload: surveyUpload.id,
+        name: document.getElementById("survey-name").value,
+        survey_question: document.getElementById("survey-question").value,
+        question_type: type ? type.value : "",
+        choices,
+      }),
+    });
+    const payload = await response.json();
+    if (!response.ok) {
+      status.textContent = payload.error || "That survey could not be saved.";
+      return;
+    }
+    surveyMap.hidden = true;
+    surveyUpload = null;
+    applySurveyPayload(payload);
+    document.getElementById("survey-status").textContent =
+      `Now using ${payload.library.name} · ${payload.library.n.toLocaleString()} comments. Next, approve the themes to count.`;
+    if (typeof openThemeBuilder === "function") openThemeBuilder();
+  } catch {
+    status.textContent = "The server did not answer. Check that it is still running.";
+  } finally {
+    button.disabled = false;
+  }
+});
+
+function applySurveyPayload(payload) {
+  datasets = payload.datasets || datasets;
+  datasetId = payload.current || datasetId;
+  if (payload.library) {
+    libraryName = payload.library.name;
+    latestModel = payload.library.model;
+    renderLibrary(payload.library);
+    if (!document.getElementById("chat").hidden) newChat();
+  }
+  renderDatasetMenu();
+  renderSurveyList();
+}
+
+function renderSurveyList() {
+  const list = document.getElementById("survey-list");
+  list.replaceChildren();
+  const saved = datasets.filter((item) => item.survey);
+  if (!saved.length) return;
+  list.append(el("h3", "", "Saved surveys"));
+  saved.forEach((item) => {
+    const row = el("div", "survey-row");
+    const on = item.id === datasetId;
+    row.append(el("span", "", `${item.name} · ${item.comments.toLocaleString()} rows${on ? " · in use" : ""}`));
+    const remove = el("button", "", "Delete");
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      if (!window.confirm(`Delete ${item.name} and its uploaded file from this machine?`)) return;
+      const response = await fetch("/api/survey", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete", id: item.id }),
+      });
+      const payload = await response.json();
+      if (!response.ok) {
+        document.getElementById("survey-status").textContent = payload.error || "That survey could not be deleted.";
+        return;
+      }
+      document.getElementById("theme-builder").hidden = true;
+      applySurveyPayload(payload);
+    });
+    row.append(remove);
+    list.append(row);
+  });
 }
 
 let connections = { active: "", connections: [] };

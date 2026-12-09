@@ -726,6 +726,7 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("topic-stop-list", _topic_stop_list()))
     outcomes.append(("profiles", _profiles_check(records)))
     outcomes.append(("uploads", _uploads_check()))
+    outcomes.append(("column-mapping", _mapping_check()))
     outcomes.append(("brevity-range", _brevity_range(records)))
     outcomes.append(("history-source", _history_source()))
     outcomes.append(("model-used", _model_used()))
@@ -1024,6 +1025,102 @@ def _uploads_check() -> list[str]:
     ignored = subprocess.run(["git", "check-ignore", "-q", str(probe)], cwd=ROOT).returncode
     if ignored != 0:
         problems.append("data/uploads/ is not git-ignored")
+    return problems
+
+
+def _synthetic_survey(kind: str, question_type: str, folder: Path, choices: dict | None = None):
+    """Upload a made-up dataset into folder, map it with the guessed roles, and return
+    (profile, records). The caller restores the UDS profile."""
+    from pipeline import mapping, uploads
+    from pipeline.corpus import load_rows
+    from tests import synthetic
+
+    rows, columns, question = {
+        "housing": (synthetic.housing_rows, synthetic.HOUSING_COLUMNS, synthetic.HOUSING_QUESTION),
+        "advising": (synthetic.advising_rows, synthetic.ADVISING_COLUMNS, synthetic.ADVISING_QUESTION),
+        "dining": (synthetic.dining_rows, synthetic.DINING_COLUMNS, synthetic.DINING_QUESTION),
+    }[kind]
+    saved = uploads.save(f"{kind}.csv", synthetic.to_csv(rows(), columns), folder)
+    table_columns, table = saved.pop("table")
+    guessed = {item["column"]: item["guess"] for item in mapping.propose(table_columns, table)}
+    guessed.update(choices or {})
+    profile = mapping.build_profile(
+        upload=saved, columns=table_columns, rows=table, choices=guessed,
+        name=kind.title(), survey_question=question, question_type=question_type,
+    )
+    kept = mapping.loaded_rows(profile, table)
+    wanted = {names[0] for names in profile["columns"].values()}
+    return profile, load_rows([c for c in table_columns if c.lower() in wanted], kept, profile), kept
+
+
+def _mapping_check() -> list[str]:
+    """Guesses for each column; sensitive columns never reach the records; plain errors."""
+    import tempfile
+
+    from pipeline import mapping, profiles, uploads
+    from tests import synthetic
+
+    problems = []
+    rows = synthetic.housing_rows()
+    columns, table = uploads.read_table("housing.csv", synthetic.to_csv(rows, synthetic.HOUSING_COLUMNS))
+    guesses = {item["column"]: item for item in mapping.propose(columns, table)}
+    expected = {"ResponseID": "id", "Comment": "comment", "SurveyYear": "year", "College": "college",
+                "Campus": "campus", "Gender": "ignore", "Ethnicity": "ignore", "Notes": "ignore", "Submitted": "ignore"}
+    for column, role in expected.items():
+        if guesses[column]["guess"] != role:
+            problems.append(f"{column} guessed as {guesses[column]['guess']}, expected {role}")
+        if not isinstance(guesses[column]["samples"], list) or (column != "Notes" and not guesses[column]["samples"]):
+            problems.append(f"{column} shows no sample values")
+    for column in ("Gender", "Ethnicity"):
+        if not guesses[column]["sensitive"]:
+            problems.append(f"{column} is not marked sensitive")
+    columns_b, table_b = uploads.read_table("advising.csv", synthetic.to_csv(synthetic.advising_rows(), synthetic.ADVISING_COLUMNS))
+    got_b = {item["column"]: item["guess"] for item in mapping.propose(columns_b, table_b)}
+    if got_b != {"ID": "id", "Response": "comment", "Year": "year", "School": "college", "Level": "level"}:
+        problems.append(f"Advising guesses are {got_b}")
+    for bad, phrase in (
+        ({"Comment": "comment", "Gender": "college"}, "race, gender"),
+        ({"College": "college"}, "written comments"),
+        ({"Comment": "comment", "College": "college", "Campus": "college"}, "Pick one"),
+        ({"Comment": "comment", "Nope": "id"}, "not in this file"),
+    ):
+        try:
+            mapping.check(bad, columns)
+            problems.append(f"mapping {bad} was accepted")
+        except mapping.MappingError as exc:
+            if phrase not in str(exc):
+                problems.append(f"mapping {bad} error is unclear: {exc}")
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            profile, records, kept = _synthetic_survey("housing", "open", Path(folder))
+            if any(key in row for row in kept for key in ("Gender", "Ethnicity")):
+                problems.append("a sensitive column reached the loaded rows")
+            if profile["sensitive_columns"] != ["Gender", "Ethnicity"]:
+                problems.append(f"profile lists sensitive columns {profile['sensitive_columns']}")
+            if len(records) != 57:
+                problems.append(f"Housing has {len(records)} records, expected 57 (60 minus 3 blank)")
+            if {record.college for record in records} != set(synthetic.HOUSING_COLLEGES):
+                problems.append("Housing colleges were not read from the College column")
+            if (profile["years"]["first"], profile["years"]["last"]) != (2022, 2025):
+                problems.append(f"Housing years are {profile['years']}")
+            if any(record.stance for record in records):
+                problems.append("an open question got yes/no stances")
+            profiles.activate(profile)
+            from pipeline.datasets import _count
+            if not _count(corpus.DATA_PATH):
+                problems.append("with an uploaded survey active, the UDS CSV no longer lists as a dataset")
+            saved = mapping.save_profile(profile, Path(folder))
+            again = profiles.load(profile["id"], Path(folder))
+            if again != profile or not saved.name.startswith("housing_"):
+                problems.append("the saved profile did not load back the same")
+            try:
+                mapping.build_profile(upload={"id": "abcdef123456", "name": "x.csv"}, columns=columns, rows=table,
+                                      choices={"Comment": "comment"}, name="X", survey_question="", question_type="open")
+                problems.append("a profile without a survey question was accepted")
+            except mapping.MappingError:
+                pass
+        finally:
+            profiles.activate(profiles.load(profiles.DEFAULT_ID))
     return problems
 
 

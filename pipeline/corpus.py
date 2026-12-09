@@ -38,6 +38,7 @@ class Record:
     stance: str | None
     normalized: str
     duplicate: bool
+    rating: float | None = None
 
     def public(self) -> dict:
         return {
@@ -77,9 +78,9 @@ def _columns() -> dict:
     return profiles.active().get("columns") or {}
 
 
-def text_column(fieldnames: list[str]) -> str | None:
+def text_column(fieldnames: list[str], profile: dict | None = None) -> str | None:
     """Find the open-ended comment column in an imported CSV."""
-    columns = _columns()
+    columns = (profile.get("columns") or {}) if profile else _columns()
     chosen = _pick(fieldnames, list(columns.get("text") or []))
     if chosen:
         return chosen
@@ -97,9 +98,17 @@ def load(path: Path = DATA_PATH) -> list[Record]:
 
 
 def load_reader(reader: csv.DictReader) -> list[Record]:
-    fieldnames = list(reader.fieldnames or [])
-    columns = _columns()
-    comment_field = text_column(fieldnames)
+    return load_rows(list(reader.fieldnames or []), reader)
+
+
+def load_rows(fieldnames: list[str], rows, profile: dict | None = None) -> list[Record]:
+    """Records from rows of strings, read through the active (or given) profile's columns."""
+    profile = profile or profiles.active()
+    columns = profile.get("columns") or {}
+    yes_no = profile.get("question_type", "yes_no_explain") == "yes_no_explain"
+    labels = profile.get("short_reason_words")
+    labels = None if labels is None else set(labels)
+    comment_field = _pick(fieldnames, list(columns.get("text") or columns.get("comment") or [])) or text_column(fieldnames, profile)
     if not comment_field:
         raise ValueError("The CSV needs a comment column, such as cleaned_text or response_text.")
     id_field = _pick(fieldnames, list(columns.get("id") or []))
@@ -109,14 +118,15 @@ def load_reader(reader: csv.DictReader) -> list[Record]:
     level_field = _pick(fieldnames, list(columns.get("level") or []))
     degree_field = _pick(fieldnames, list(columns.get("degree") or []))
     words_field = _pick(fieldnames, list(columns.get("words") or []))
+    rating_field = _pick(fieldnames, list(columns.get("rating") or []))
 
     records: list[Record] = []
     seen: set[str] = set()
-    for index, row in enumerate(reader, start=1):
+    for index, row in enumerate(rows, start=1):
         text = _blank(row.get(comment_field))
         if not text:
             continue
-        judged = classify(text)
+        judged = classify(text) if labels is None else classify(text, labels)
         key = judged["normalized"]
         duplicate = False
         if judged["bucket"] != "exclude" and key:
@@ -139,6 +149,12 @@ def load_reader(reader: csv.DictReader) -> list[Record]:
                 words = len(text.split())
         else:
             words = len(text.split())
+        rating = None
+        if rating_field:
+            try:
+                rating = float(_blank(row.get(rating_field)) or "x")
+            except ValueError:
+                rating = None
         records.append(
             Record(
                 id=row_id,
@@ -151,9 +167,10 @@ def load_reader(reader: csv.DictReader) -> list[Record]:
                 words=words,
                 bucket=judged["bucket"],
                 reason=judged["reason"],
-                stance=judged["stance"],
+                stance=judged["stance"] if yes_no else None,
                 normalized=judged["normalized"],
                 duplicate=duplicate,
+                rating=rating,
             )
         )
     if not records:

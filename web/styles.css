@@ -1088,3 +1088,37 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .model-button:disabled { cursor: default; color: var(--color-subtle); }
 .model-button:disabled:hover { background: transparent; }
 .model-button:disabled svg { display: none; }
+
+/* Add a new survey: upload, column mapping, theme builder (5c, 5e). */
+.survey-add { margin-top: var(--space-xl); }
+.drop-small { padding: var(--space-lg); }
+.survey-map, .theme-builder { display: grid; gap: var(--space-sm); margin-top: var(--space-md); }
+.survey-map h3, .theme-builder h3 { margin: var(--space-md) 0 0; font-size: 17px; }
+.survey-map label { display: grid; gap: var(--space-xs); font-weight: 700; font-size: 15px; }
+.survey-map input[type=text], .survey-map textarea, .map-table select, .theme-card input {
+  font: inherit; font-weight: 400; padding: 6px 8px; border: 1px solid var(--color-border); border-radius: 6px; background: white;
+}
+.survey-types { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
+.survey-types label { display: flex; align-items: center; gap: 6px; font-weight: 400; border: 1px solid var(--color-border); border-radius: 6px; padding: 6px 10px; background: white; cursor: pointer; }
+.survey-types label:has(input:checked) { border-color: var(--color-primary); box-shadow: inset 0 0 0 1px var(--color-primary); }
+.map-wrap { overflow-x: auto; }
+.map-table { width: 100%; border-collapse: collapse; font-size: 15px; }
+.map-table th, .map-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--color-border); vertical-align: top; }
+.map-table td.samples { color: var(--color-subtle); max-width: 26rem; }
+.map-table td.samples span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-table .why { display: block; color: var(--color-subtle); font-size: 13px; margin-top: 2px; }
+.map-table tr.is-sensitive td { background: var(--color-muted); }
+.survey-actions { display: flex; gap: var(--space-sm); margin-top: var(--space-sm); }
+.survey-list { margin-top: var(--space-md); display: grid; gap: var(--space-xs); }
+.survey-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); border: 1px solid var(--color-border); border-radius: 6px; padding: 6px 10px; background: white; font-size: 15px; }
+.theme-cards { display: grid; gap: var(--space-sm); }
+.theme-card { border: 1px solid var(--color-border); border-radius: 8px; padding: var(--space-sm) var(--space-md); background: white; display: grid; gap: 6px; }
+.theme-card.is-approved { border-color: var(--color-primary); box-shadow: inset 3px 0 0 var(--color-primary); }
+.theme-card.is-rejected { opacity: .55; }
+.theme-card header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+.theme-card header input { font-weight: 700; flex: 1 1 12rem; }
+.theme-card .count { color: var(--color-subtle); font-size: 14px; }
+.theme-card blockquote { margin: 0; padding-left: 10px; border-left: 2px solid var(--color-border); color: var(--color-subtle); font-size: 14px; }
+.theme-card .row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 14px; }
+.theme-card label { display: flex; gap: 6px; align-items: center; font-size: 14px; }
+.theme-card label.keywords { display: grid; }

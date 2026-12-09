@@ -139,6 +139,8 @@ Everything that belongs to one survey lives in a profile file: the survey questi
 
 Other surveys can be uploaded as a CSV or Excel (.xlsx) file, up to 50 MB. The file is kept only on this machine, under `data/uploads/`, which git ignores. A file that is empty, is not CSV or Excel, is too large, or has no column of written comments is refused with a plain reason.
 
+After an upload, the Library shows every column with sample values and a best guess at what it is: the comments, the response id, the year, up to three group columns, or a rating. Confirm or change each guess. Columns that look like race, gender, ethnicity, or sex are never loaded.
+
 ## Stages after this
 
 1. Embed the explanation bucket with a small local model (`bge-small-en-v1.5` or MiniLM), after collapsing duplicate wording. Cluster, and split the co-op cluster.

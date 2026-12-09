@@ -22,9 +22,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from pipeline import embeddings, profiles, uploads
+from pipeline import embeddings, mapping, profiles, uploads
 from pipeline.chat import chat_title, reply
-from pipeline.corpus import DATA_PATH, load, load_reader, survey_question
+from pipeline.corpus import DATA_PATH, load, load_reader, load_rows, survey_question
 from pipeline.datasets import UPLOAD_ID, Datasets
 from pipeline.datasets import public as public_dataset
 from pipeline.evaluate import FILTERED, REFERENCE, EvalStore, run_sample, scenario_by_id, scenarios
@@ -68,6 +68,42 @@ def _upload_name() -> str:
 DATASETS = Datasets(DATASET_DIRS, LIBRARY_PATH, _upload_name)
 
 
+SURVEY_PREFIX = "survey:"
+
+
+def survey_records(profile: dict):
+    """Records for an uploaded survey: only its mapped columns, read through its own profile."""
+    _, columns, rows = uploads.open_upload(str(profile.get("upload") or ""))
+    kept = mapping.loaded_rows(profile, rows)
+    wanted = {names[0] for names in profile["columns"].values() if names}
+    return load_rows([column for column in columns if column.lower().strip() in wanted], kept, profile)
+
+
+def saved_surveys() -> list[dict]:
+    """Uploaded surveys that have a saved profile, as dataset entries."""
+    found = []
+    for item in profiles.available():
+        if item["built_in"]:
+            continue
+        try:
+            profile = profiles.load(item["id"])
+        except profiles.ProfileError:
+            continue
+        if not profile.get("upload"):
+            continue
+        try:
+            meta = json.loads((uploads.UPLOADS_DIR / profile["upload"] / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        found.append({"id": SURVEY_PREFIX + profile["id"], "name": profile["name"], "comments": meta.get("rows", 0), "survey": True})
+    return found
+
+
+def _default_profile() -> None:
+    if profiles.active()["id"] != profiles.DEFAULT_ID:
+        profiles.activate(profiles.load(profiles.DEFAULT_ID))
+
+
 class Library:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -80,6 +116,15 @@ class Library:
                 chosen = ""
         elif LIBRARY_PATH.is_file() and LIBRARY_META.is_file():
             chosen = UPLOAD_ID
+        if chosen.startswith(SURVEY_PREFIX):
+            try:
+                profile = profiles.load(chosen[len(SURVEY_PREFIX):])
+                records = survey_records(profile)
+                profiles.activate(profile)
+                self.id, self.name, self.records = chosen, profile["name"], records
+                return
+            except (OSError, ValueError):
+                chosen = ""
         item = DATASETS.find(chosen) if chosen else None
         try:
             records = load(item["path"]) if item else None
@@ -101,8 +146,11 @@ class Library:
             return self.id
 
     def switch(self, dataset_id: str) -> dict:
+        if dataset_id.startswith(SURVEY_PREFIX):
+            return self.use_survey(profiles.load(dataset_id[len(SURVEY_PREFIX):]))
         with self._switch:
             item = DATASETS.find(dataset_id)
+            _default_profile()
             if item is None:
                 raise ValueError("That dataset is not in the project folder.")
             records = load(item["path"])
@@ -114,6 +162,7 @@ class Library:
         return status(item["name"], records)
 
     def replace(self, name: str, text: str) -> dict:
+        _default_profile()
         reader = csv.DictReader(io.StringIO(text))
         records = load_reader(reader)
         with self._switch:
@@ -127,13 +176,28 @@ class Library:
                 self.records = records
         return status(name, records)
 
+    def use_survey(self, profile: dict) -> dict:
+        """Make an uploaded survey (its profile and records) the one the chat answers from."""
+        with self._switch:
+            records = survey_records(profile)
+            profiles.activate(profile)
+            self._remember(SURVEY_PREFIX + profile["id"])
+            with self._lock:
+                self.id = SURVEY_PREFIX + profile["id"]
+                self.name = profile["name"]
+                self.records = records
+        return status(profile["name"], records)
+
     def _remember(self, dataset_id: str) -> None:
         DATA.mkdir(exist_ok=True)
         DATASET_CHOICE.write_text(json.dumps({"id": dataset_id}), encoding="utf-8")
 
 
 def datasets_payload() -> dict:
-    return {"current": LIBRARY.current(), "datasets": [public_dataset(item) for item in DATASETS.scan()]}
+    return {
+        "current": LIBRARY.current(),
+        "datasets": [public_dataset(item) for item in DATASETS.scan()] + saved_surveys(),
+    }
 
 
 LIBRARY = Library()
@@ -535,6 +599,56 @@ def status(name: str, records) -> dict:
     }
 
 
+QUESTION_TYPE_LABELS = {
+    "yes_no_explain": "Yes/no + explain",
+    "open": "Open question",
+    "rating_explain": "Rating + explain",
+}
+
+
+def create_survey(body: dict) -> dict:
+    """Confirm a column mapping: build and save the profile, then answer from it."""
+    upload_id = str(body.get("upload") or "")
+    meta, columns, rows = uploads.open_upload(upload_id)
+    choices = {str(key): str(value) for key, value in dict(body.get("choices") or {}).items()}
+    profile = mapping.build_profile(
+        upload=meta,
+        columns=columns,
+        rows=rows,
+        choices=choices,
+        name=str(body.get("name") or ""),
+        survey_question=str(body.get("survey_question") or ""),
+        question_type=str(body.get("question_type") or ""),
+    )
+    mapping.save_profile(profile)
+    library = LIBRARY.use_survey(profile)
+    return {**datasets_payload(), "library": library}
+
+
+def delete_survey(dataset_id: str) -> dict:
+    """Remove an uploaded survey's profile and, when nothing else uses it, its upload."""
+    profile_id = dataset_id[len(SURVEY_PREFIX):] if dataset_id.startswith(SURVEY_PREFIX) else dataset_id
+    path = profiles.path_for(profile_id, profiles.SAVED_DIR)
+    try:
+        profile = profiles.load_file(path)
+    except profiles.ProfileError:
+        raise ValueError("That survey is not saved on this machine.") from None
+    path.unlink()
+    upload_id = str(profile.get("upload") or "")
+    still_used = any(
+        profiles.load(item["id"]).get("upload") == upload_id for item in profiles.available() if not item["built_in"]
+    )
+    if upload_id and not still_used:
+        folder = uploads.UPLOADS_DIR / uploads._safe_id(upload_id)
+        for child in folder.glob("*"):
+            child.unlink()
+        folder.rmdir()
+    library = None
+    if LIBRARY.current() == SURVEY_PREFIX + profile_id:
+        library = LIBRARY.switch(DEFAULT_DATASET)
+    return {**datasets_payload(), "library": library}
+
+
 def public_profile() -> dict:
     """What the page shows from the active profile: names, samples, placeholder."""
     profile = profiles.active()
@@ -542,7 +656,11 @@ def public_profile() -> dict:
         "id": profile["id"],
         "name": profile["name"],
         "question_type": profile["question_type"],
+        "question_type_label": QUESTION_TYPE_LABELS.get(profile["question_type"], ""),
         "survey_question": profile["survey_question"],
+        "built_in": profile["id"] == profiles.DEFAULT_ID,
+        "groups": profile.get("group_names") or {},
+        "not_loaded": profile.get("sensitive_columns") or [],
         "placeholder": profile.get("placeholder") or "Ask about the comments",
         "sample_questions": profile.get("sample_questions") or [],
     }
@@ -761,6 +879,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json({**datasets_payload(), "library": library})
             return
+        if path == "/api/survey":
+            action = str(body.get("action") or "create")
+            try:
+                if action == "create":
+                    self._json(create_survey(body))
+                elif action == "delete":
+                    self._json(delete_survey(str(body.get("id") or "")))
+                else:
+                    self._json({"error": "Unknown survey action."}, 400)
+            except (OSError, ValueError) as exc:
+                self._json({"error": str(exc)}, 400)
+            return
         if path == "/api/settings":
             self._json(save_settings(body))
             return
@@ -813,7 +943,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": str(exc)}, 400)
             return
         columns, rows = saved.pop("table")
-        self._json({**saved, "text_columns": uploads.text_columns(columns, rows)})
+        self._json({**saved, "mapping": mapping.propose(columns, rows), "roles": mapping.ROLES,
+                    "question_types": QUESTION_TYPE_LABELS})
 
     def _file(self, path: str) -> None:
         relative = "index.html" if path in {"", "/"} else path.split("?", 1)[0].lstrip("/")
