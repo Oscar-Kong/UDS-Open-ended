@@ -877,3 +877,16 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
   #data-kicker, #model-kicker { display: none; }
   .data-pick { max-width: 45%; }
 }
+
+/* Stance donut (UI-3) */
+.donut-wrap { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 6px; }
+.donut { flex: none; display: block; }
+.donut-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.donut-legend li { display: grid; grid-template-columns: 10px auto 1fr; align-items: center; gap: 6px; font-size: 13px; line-height: 1.3; }
+.donut-legend .swatch { width: 10px; height: 10px; flex: none; }
+.donut-legend .legend-label { color: var(--color-subtle); }
+.donut-legend .legend-val { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dashboard .donut-wrap { gap: 20px; margin-top: 4px; }
+.dashboard .donut-legend { gap: 6px; font-size: 15px; }
+.dashboard .donut-legend li { grid-template-columns: 12px auto 1fr; gap: 8px; }
+.dashboard .donut-legend .swatch { width: 12px; height: 12px; }

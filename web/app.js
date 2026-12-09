@@ -167,7 +167,7 @@ function addTurn(role, text, quotes, accuracy, findings, dashboard, modelName, s
   const later = [];
   const caveat = caveatLine(findings, dashboard);
   if (caveat) later.push(el("p", "evidence-line", caveat));
-  if (dashboard && (dashboard.kind === "bars" || dashboard.kind === "table")) later.push(dashboardPanel(dashboard));
+  if (dashboard && (dashboard.kind === "bars" || dashboard.kind === "table" || dashboard.kind === "donut")) later.push(dashboardPanel(dashboard));
   if (quotes && quotes.length) {
     const list = el("div", "quotes");
     quotes.forEach((quote) => {
@@ -278,9 +278,14 @@ function factsPanel(findings) {
     blocks.forEach((block) => {
       const section = el("section", "fact");
       section.append(el("h3", "", block.agent));
-      const lines = block.agent === "Reasons" ? (block.lines || []).slice(0, 3) : block.lines || [];
-      const rows = lines.flatMap((line) => factRows(block.agent, line));
-      section.append(factTable(rows.length ? rows : [{ label: block.lines[0] || "", value: "" }]));
+      const stance = block.agent === "Stance" ? parseStance((block.lines || [])[0] || "") : null;
+      if (stance) {
+        section.append(stanceDonut(stance, label === "All respondents" || !label ? "" : label, 92));
+      } else {
+        const lines = block.agent === "Reasons" ? (block.lines || []).slice(0, 3) : block.lines || [];
+        const rows = lines.flatMap((line) => factRows(block.agent, line));
+        section.append(factTable(rows.length ? rows : [{ label: block.lines[0] || "", value: "" }]));
+      }
       side.append(section);
     });
   });
@@ -332,12 +337,111 @@ function factRows(agent, line) {
   return [{ label: line, value: "", title: line }];
 }
 
+const STANCE_COLORS = { Yes: "#C8102E", No: "#000000", Mixed: "#7A7A7A", Unsure: "#C9C9C9" };
+
+function parseStance(line) {
+  const clear = line.match(/clear \(([\d,]+) comments\)/);
+  const yes = line.match(/say yes \(([\d,]+)\)/);
+  const no = line.match(/([\d,]+) say no/);
+  const mixed = line.match(/([\d,]+) are mixed/);
+  const unsure = line.match(/([\d,]+) are unsure/);
+  if (!clear || !yes) return null;
+  const num = (m) => (m ? Number(m[1].replace(/,/g, "")) : 0);
+  return { labeled: num(clear), yes: num(yes), no: num(no), mixed: num(mixed), unsure: num(unsure) };
+}
+
+function donutSvg(segments, total, size, title) {
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  const stroke = Math.max(10, Math.round(size * 0.18));
+  const r = (size - stroke) / 2;
+  const c = 2 * Math.PI * r;
+  const cx = size / 2;
+  svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("class", "donut");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", title);
+  const base = document.createElementNS(svgNS, "circle");
+  base.setAttribute("cx", String(cx));
+  base.setAttribute("cy", String(cx));
+  base.setAttribute("r", String(r));
+  base.setAttribute("fill", "none");
+  base.setAttribute("stroke", "#ECECEA");
+  base.setAttribute("stroke-width", String(stroke));
+  svg.append(base);
+  let offset = 0;
+  segments.forEach((seg) => {
+    if (seg.value <= 0 || total <= 0) return;
+    const frac = seg.value / total;
+    const arc = document.createElementNS(svgNS, "circle");
+    arc.setAttribute("cx", String(cx));
+    arc.setAttribute("cy", String(cx));
+    arc.setAttribute("r", String(r));
+    arc.setAttribute("fill", "none");
+    arc.setAttribute("stroke", seg.color);
+    arc.setAttribute("stroke-width", String(stroke));
+    arc.setAttribute("stroke-dasharray", `${frac * c} ${c}`);
+    arc.setAttribute("stroke-dashoffset", String(-offset * c));
+    arc.setAttribute("transform", `rotate(-90 ${cx} ${cx})`);
+    svg.append(arc);
+    offset += frac;
+  });
+  return svg;
+}
+
+function donutLegend(segments, total) {
+  const list = el("ul", "donut-legend");
+  segments.forEach((seg) => {
+    const pct = total ? Math.round((100 * seg.value) / total) : 0;
+    const item = el("li", "");
+    const swatch = el("span", "swatch");
+    swatch.style.background = seg.color;
+    swatch.setAttribute("aria-hidden", "true");
+    item.append(swatch, el("span", "legend-label", seg.label), el("span", "legend-val", `${seg.value.toLocaleString()} · ${pct}%`));
+    list.append(item);
+  });
+  return list;
+}
+
+function donutBlock(segments, title, size) {
+  const total = segments.reduce((sum, seg) => sum + seg.value, 0);
+  const wrap = el("div", "donut-wrap");
+  const description = `${title ? title + ". " : ""}` +
+    segments.map((seg) => `${seg.label} ${seg.value.toLocaleString()}, ${total ? Math.round((100 * seg.value) / total) : 0} percent`).join("; ") + ".";
+  wrap.append(donutSvg(segments, total, size, description));
+  wrap.append(donutLegend(segments, total));
+  wrap.append(el("p", "sr", description));
+  return wrap;
+}
+
+function stanceDonut(counts, title, size) {
+  const segments = [
+    { label: "Yes", value: counts.yes, color: STANCE_COLORS.Yes },
+    { label: "No", value: counts.no, color: STANCE_COLORS.No },
+    { label: "Mixed", value: counts.mixed, color: STANCE_COLORS.Mixed },
+    { label: "Unsure", value: counts.unsure, color: STANCE_COLORS.Unsure },
+  ].filter((seg) => seg.value > 0);
+  return donutBlock(segments, title ? `Opening position · ${title}` : "Opening position", size);
+}
+
+function donutFromRows(rows, title, size) {
+  const segments = (rows || []).map((row) => ({
+    label: row.label,
+    value: Number(row.value) || 0,
+    color: STANCE_COLORS[row.label] || "#7A7A7A",
+  }));
+  return donutBlock(segments, title, size);
+}
+
 function dashboardPanel(dashboard) {
   const panel = el("section", "dashboard");
   panel.setAttribute("aria-label", dashboard.title || "Counts");
   panel.append(el("h3", "", dashboard.title || "Counts"));
   if (dashboard.note) panel.append(el("p", "dash-note", dashboard.note));
   if (dashboard.kind === "table") panel.append(dashboardTable(dashboard));
+  else if (dashboard.kind === "donut") panel.append(donutFromRows(dashboard.rows, dashboard.title, 150));
   else panel.append(dashboardBars(dashboard));
   return panel;
 }

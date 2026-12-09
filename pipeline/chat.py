@@ -424,10 +424,10 @@ def _stance_bars(piece: dict) -> dict | None:
         value = int(stance.get(key, 0))
         rows.append({"label": label, "value": value, "text": f"{value:,} · {_share(value, labeled)}%"})
     rows[max(range(len(rows)), key=lambda index: rows[index]["value"])]["lead"] = True
-    note = f"Share of {labeled:,} comments with a clear opening position."
+    note = f"Of {labeled:,} comments with a clear opening position."
     label = piece.get("label") or "All respondents"
     title = "Opening position" if label == "All respondents" else f"Opening position · {label}"
-    return {"kind": "bars", "title": title, "note": note, "rows": rows}
+    return {"kind": "donut", "title": title, "note": note, "rows": rows}
 
 
 def _reason_bars(piece: dict, mentions: dict | None = None) -> dict | None:
