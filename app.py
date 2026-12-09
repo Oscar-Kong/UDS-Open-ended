@@ -733,6 +733,7 @@ def public_profile() -> dict:
         "groups": profile.get("group_names") or {},
         "not_loaded": profile.get("sensitive_columns") or [],
         "placeholder": profile.get("placeholder") or "Ask about the comments",
+        "greeting": f"Ask what the {profile.get('topic') or 'survey'} comments say.",
         "sample_questions": profile.get("sample_questions") or [],
     }
 
@@ -797,6 +798,10 @@ class Handler(BaseHTTPRequestHandler):
                         {"name": "slice", "label": "Slice", "detail": "An insufficient slice is refused, and a supported slice is not."},
                     ],
                     "scenarios": scenarios(),
+                    "scenarios_note": "" if scenarios() else (
+                        "The evaluation questions are written for the UDS advantage survey. "
+                        "Switch to it in the chat's Data menu to run them."
+                    ),
                     "runs": EVALS.list_public(),
                 }
             )
@@ -892,6 +897,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/evals":
             action = str(body.get("action") or "")
             if action == "start":
+                if not scenarios():
+                    self._json({"error": "This survey has no evaluation questions. Switch to the UDS advantage survey to run them."}, 400)
+                    return
                 chosen = _clean_models(body.get("models"))
                 if isinstance(chosen, str):
                     self._json({"error": chosen}, 400)

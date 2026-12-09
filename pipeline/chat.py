@@ -56,6 +56,19 @@ SYSTEM = (
     "No bullet points, headings, slang, or exclamation marks. Do not invent themes, percentages, or quotations."
 )
 
+def system_prompt() -> str:
+    """The writer's instructions for the active survey. The advantage survey's are SYSTEM as is."""
+    from pipeline import profiles as _profiles
+
+    profile = _profiles.active()
+    if profile["id"] == _profiles.DEFAULT_ID:
+        return SYSTEM
+    text = _profiles.reword(SYSTEM.replace("one Northeastern survey item", "one survey item"), profile)
+    kind = {"yes_no_explain": "a yes/no question with an explanation", "open": "an open question",
+            "rating_explain": "a rating with an explanation"}[profile["question_type"]]
+    return f"{text} The survey item is {kind}: {survey_question()}"
+
+
 # The summary is a paragraph of a few sentences. Anything longer is cut here,
 # after duplicate sentences are dropped, so a wordy model still reads short.
 MAX_SENTENCES = 4
@@ -522,6 +535,16 @@ def _yes_pct(piece: dict) -> int | None:
 
 
 def _dashboard(result: dict) -> dict | None:
+    """A chart or table for count, comparison, and reason questions, titled in the survey's own words."""
+    chart = _chart(result)
+    if chart and profiles.active().get("wording"):
+        for key in ("title", "note"):
+            if chart.get(key):
+                chart[key] = profiles.reword(chart[key])
+    return chart
+
+
+def _chart(result: dict) -> dict | None:
     """A chart or table for count, comparison, and reason questions. Refusals stay text."""
     mode = result.get("mode")
     support = result.get("support")
@@ -857,7 +880,7 @@ def chat_title(question: str, answer: str, settings: dict) -> str | None:
 
 def _complete(message: str, packet: dict, settings: dict, extra: str = "") -> str:
     user = "Question:\n" + message + "\n\nPacket:\n" + json.dumps(packet, ensure_ascii=False) + extra
-    return _ask(SYSTEM, user, settings, max_tokens=300, timeout=180)
+    return _ask(system_prompt(), user, settings, max_tokens=300, timeout=180)
 
 
 def _ask(system: str, user: str, settings: dict, *, max_tokens: int, timeout: int) -> str:

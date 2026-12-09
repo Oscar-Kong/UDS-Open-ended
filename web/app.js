@@ -879,6 +879,8 @@ async function loadLibrary() {
 function renderProfile(profile) {
   if (!profile) return;
   const placeholder = profile.placeholder || "Ask about the comments";
+  const greet = document.querySelector(".greet-line span");
+  if (greet && profile.greeting) greet.textContent = profile.greeting;
   message.placeholder = placeholder;
   const label = document.querySelector('label[for="message"]');
   if (label) label.textContent = placeholder;
@@ -1270,8 +1272,13 @@ function renderEvalIntro(catalog) {
       scorers.append(el("li", "", `${scorer.label}. ${scorer.detail}`));
     });
   }
-  if (!questions.childElementCount) {
-    (catalog.scenarios || []).forEach((scenario) => questions.append(el("li", "", scenario.input)));
+  questions.replaceChildren();
+  (catalog.scenarios || []).forEach((scenario) => questions.append(el("li", "", scenario.input)));
+  // The evaluation questions belong to one survey's profile; other surveys have none yet.
+  const none = !(catalog.scenarios || []).length;
+  document.getElementById("eval-run").disabled = none || evalRunning;
+  if (none) {
+    questions.append(el("li", "", catalog.scenarios_note || "This survey has no evaluation questions."));
   }
 }
 
@@ -1744,7 +1751,7 @@ function renderSurveyMap(upload) {
     const row = el("tr", column.sensitive ? "is-sensitive" : "");
     const name = el("th", "", column.column);
     name.scope = "row";
-    const samples = el("td", "samples");
+    const samples = el("td", "map-samples");
     if (!column.samples.length) samples.append(el("span", "", "(empty)"));
     column.samples.forEach((value) => samples.append(el("span", "", value)));
     const use = el("td");

@@ -143,6 +143,46 @@ After an upload, the Library shows every column with sample values and a best gu
 
 Then choose the question type (yes/no + explain, open question, or rating + explain) and approve the themes to count. The app suggests themes from the words people use most, each with a count and three quotations; rename, edit the keywords, merge, or reject them. Only approved themes are counted. `THEME_NAMING=llm` in `.env` lets the active LLM connection suggest a theme name from at most 8 quotations; it is off by default, and a suggested name is used only after you approve it.
 
+## How to add a new survey
+
+For UDS staff. No code or command line is needed once the app is running (see Setup). Your file stays on this computer; it is never sent anywhere and never added to the project's code.
+
+**Before you start.** Save the survey as a CSV (.csv) or Excel (.xlsx) file, 50 MB or smaller, with one row per response and a header row. It needs one column where people wrote their answers in sentences.
+
+1. **Open the Library.** In the menu on the left, click **Library**, then scroll to **Add a new survey**.
+2. **Upload.** Click **Upload a survey file** and choose your file (or drag it onto that box). After a moment you see how many rows and columns were read.
+3. **Name it.** Under **1. Name the survey**, check the **Survey name** and type the **Survey question** exactly as respondents saw it. The app uses this wording in its answers.
+4. **Choose the question type.** Under **2. Question type**, pick one:
+   - **Yes/no + explain**: people answered yes or no and then explained (for example, "Did advising help you? Please explain."). The app counts yes and no.
+   - **Open question**: people wrote freely (for example, "What would improve housing?"). There is no yes or no to count.
+   - **Rating + explain**: people gave a number, such as 1 to 5, and explained. The app can give the average and count each rating.
+5. **Confirm the columns.** Under **3. Confirm the columns**, each column shows three sample values and the app's best guess. Change a guess with its drop-down if it is wrong:
+   - **Comment**: the written answers (required).
+   - **Response id**, **Year**: optional.
+   - **Group 1, 2, 3**: columns that split people into groups, such as school, level, or campus. Questions like "Compare by school" use them.
+   - **Rating**: the number column (needed for Rating + explain).
+   - **Do not use**: anything else, such as dates or notes.
+   Columns that look like race, gender, ethnicity, or sex show **Not loaded** and cannot be changed. They are never read into the app.
+6. **Click Use this survey.** The chat now answers from this survey. The Data menu above the chat box shows its name.
+7. **Approve the themes.** Under **4. Approve the themes to count**, the app lists the topics people mention most, each with how many comments mention it and three example comments. For each one:
+   - **Rename it** by typing in its name box.
+   - **Edit the keywords** (separated by commas), then click **Update count** to see the new count and examples.
+   - Set the drop-down to **Approve**, **Reject**, or **Merge into…** another theme (its keywords are added to that theme).
+   Click **Save themes**. Only approved themes are counted. You can come back and change them at any time; **Suggest again** looks for themes afresh.
+8. **Ask questions.** Click **Chat** and type a question, or click one of the sample questions. Good first questions: "What are the main themes?", "Compare by school", "Compare by year", and, for yes/no surveys, "How many say yes, and how many say no?". For rating surveys, try "What is the average rating?" or "What do low raters say?".
+
+**What the messages mean**
+- **"…is empty", "…is a .pdf file", "…larger than the 50 MB limit", "…has no column of written comments"**: the file could not be used. Check the file and upload it again.
+- **"…looks like race, gender, ethnicity or sex…"**: that column is kept out of the app on purpose. Leave it as Not loaded.
+- **"Themes aren't set up for this survey yet"**: no theme is approved. The app gives only the number of comments (and yes/no counts for a yes/no survey) until you approve themes in step 7.
+- **"This survey question isn't a yes/no question, so I can't count yes and no answers."**: you asked for yes/no counts on an open or rating survey.
+- **"I can't answer this from these comments because…"**: the survey does not hold what the question asks for (for example, a group that is not in the file, or a year outside it). The rest of the sentence says why.
+- **"…had too few comments to compare"**: a group has fewer than 5 comments, so it is listed but not ranked.
+- **"Counts only (no LLM)"**: no AI model is connected, so the answer is written from the counts alone. Every answer shows **checks passed** when its numbers, names, and quotations match the counted data.
+- **Evaluation tab: "The evaluation questions are written for the UDS advantage survey."**: the test questions there belong to the advantage survey. Switch back to it in the Data menu to run them.
+
+**Remove a survey.** In Library > Add a new survey > Saved surveys, click **Delete** next to it. This removes its settings and its uploaded file from this computer and switches back to the advantage survey.
+
 ## Stages after this
 
 1. Embed the explanation bucket with a small local model (`bge-small-en-v1.5` or MiniLM), after collapsing duplicate wording. Cluster, and split the co-op cluster.

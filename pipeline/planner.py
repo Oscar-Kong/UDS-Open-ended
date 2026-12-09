@@ -64,7 +64,26 @@ def _theme_help() -> dict[str, str]:
 
 
 
+_UDS_WORDING = (
+    ("Each row is one graduate's comment, with college, level, campus, and graduation year",
+     "Each row is one person's comment, with its groups and year"),
+    ("Words like advantage, edge, perks, upper hand, benefit are the survey item itself, not a theme.\n", ""),
+    ("not about Northeastern students' advantages or experience at all", "not about the survey item at all"),
+)
+
+
 def _system() -> str:
+    """The planner prompt; for an uploaded survey, the advantage survey's wording is swapped out."""
+    text = _uds_system()
+    profile = profiles.active()
+    if profile["id"] == profiles.DEFAULT_ID:
+        return text
+    for old, new in _UDS_WORDING:
+        text = text.replace(old, new)
+    return profiles.reword(text, profile)
+
+
+def _uds_system() -> str:
     colleges = "\n".join(f'- "{name}" (also: {", ".join(aliases)})' for name, aliases in _answer.COLLEGES)
     campuses = ", ".join(f'"{label}"' for label, _ in _answer.CAMPUSES)
     themes = "\n".join(f'- "{theme_id}": {_theme_help()[theme_id]}' for theme_id, _, _ in _answer.THEMES)

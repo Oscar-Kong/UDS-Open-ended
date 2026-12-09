@@ -240,6 +240,8 @@ def build_profile(
         "themes": [],
         "themes_approved": False,
         "breakdown_min_comments": 5,
+        "wording": {"students": "people", "student": "person", "advantages": "themes", "advantage": "theme",
+                    "Northeastern": "the university"},
         "short_reason_words": [],
         "question_words": sorted(set(base.get("question_words") or []) - {"advantage", "advantages", "northeastern", "neu", "peer", "peers"}),
         "stop_words": _stop_words(survey_question),

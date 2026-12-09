@@ -1104,8 +1104,9 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .map-wrap { overflow-x: auto; }
 .map-table { width: 100%; border-collapse: collapse; font-size: 15px; }
 .map-table th, .map-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--color-border); vertical-align: top; }
-.map-table td.samples { color: var(--color-subtle); max-width: 26rem; }
-.map-table td.samples span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-table td.map-samples { color: var(--color-subtle); max-width: 16rem; }
+.map-table select { width: 100%; max-width: 17rem; }
+.map-table td.map-samples span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .map-table .why { display: block; color: var(--color-subtle); font-size: 13px; margin-top: 2px; }
 .map-table tr.is-sensitive td { background: var(--color-muted); }
 .survey-actions { display: flex; gap: var(--space-sm); margin-top: var(--space-sm); }

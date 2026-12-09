@@ -149,6 +149,20 @@ def activate(profile: dict) -> dict:
     return profile
 
 
+def reword(text: str, profile: dict | None = None) -> str:
+    """Swap the advantage survey's words in generated copy ("students", "advantage")
+    for the profile's own ("people", "theme"). A profile with no wording is unchanged."""
+    import re
+
+    words = (profile or active()).get("wording") or {}
+    if not words or not text:
+        return text
+    for old, new in words.items():
+        text = re.sub(rf"\b{re.escape(old)}\b", new, text)
+        text = re.sub(rf"\b{re.escape(old.capitalize())}\b", new.capitalize(), text)
+    return text
+
+
 def render(template: str, profile: dict | None = None, **extra) -> str:
     """Fill {first}, {last}, {example_split}, {cant} and any extra names in a profile string."""
     profile = profile or active()

@@ -97,7 +97,29 @@ def unmeasured(normalized: str) -> dict | None:
 FOLLOWUPS = list(PROFILE.get("followups") or [])
 
 
-def answer(
+_REWORDED = ("headline", "summary", "paragraphs", "refusal", "note")
+
+
+def answer(records: list[Record], question: str, **options) -> dict:
+    """Counted answer for one question, in the active profile's own words."""
+    payload = _answer(records, question, **options)
+    if not PROFILE.get("wording"):
+        return payload
+    for key in _REWORDED:
+        value = payload.get(key)
+        if isinstance(value, str):
+            payload[key] = profiles.reword(value, PROFILE)
+        elif isinstance(value, list):
+            payload[key] = [profiles.reword(item, PROFILE) if isinstance(item, str) else item for item in value]
+    breakdown = payload.get("breakdown")
+    if isinstance(breakdown, dict):
+        for key in ("lead_sentence", "few_sentence"):
+            if breakdown.get(key):
+                breakdown[key] = profiles.reword(breakdown[key], PROFILE)
+    return payload
+
+
+def _answer(
     records: list[Record],
     question: str,
     *,
@@ -112,7 +134,7 @@ def answer(
     text = (question or "").strip()[:2_000]
     if not _has_words(text):
         return {
-            "error": "Ask a question about the advantage comments.",
+            "error": f"Ask a question about the {PROFILE.get('topic') or 'survey'} comments.",
         }
     parsed = _parse(text, vocabulary(records))
     if plan is not None:
@@ -706,6 +728,10 @@ CAMPUS_CAVEAT = (PROFILE.get("campus_caveat") or {}).get("text") or ""
 
 def _typo_targets() -> set[str]:
     words = set(_THEME_WORDS) | _CHANGE_WORDS
+    # A survey's own theme keywords (approved or suggested) are words a question may misspell.
+    for theme in list(PROFILE.get("themes") or []) + list(PROFILE.get("theme_candidates") or []):
+        for keyword in theme.get("keywords") or []:
+            words.update(normalize(keyword).split())
     words |= {"undergraduate", "undergraduates", "graduate", "graduates", "students", "student"}
     words |= {noun for nouns in _BREAKDOWN_NOUNS.values() for noun in nouns}
     for _, aliases in COLLEGES:
@@ -1446,7 +1472,7 @@ def _breakdown_copy(by: str, ranked: list[dict], few: list[dict]) -> tuple[str, 
     else:
         high, low = ranked[0], ranked[-1]
         if high["yes_share"] == low["yes_share"]:
-            headline = f"Every {by} here had the same share of students saying yes ({high['yes_share']}%)."
+            headline = f"Every {_BREAKDOWN_NAMES.get(by, by)} here had the same share of students saying yes ({high['yes_share']}%)."
         else:
             headline = (
                 f"{high['label']} had the highest share of students saying yes ({high['yes_share']}%), "
@@ -1469,7 +1495,7 @@ def _breakdown_copy(by: str, ranked: list[dict], few: list[dict]) -> tuple[str, 
         elif len(ranked) == 1:
             lead_sentence = f"The leading reason is {common.lower()}."
         elif len(named) == len(ranked):
-            lead_sentence = f"{common} is the leading reason in every {by}."
+            lead_sentence = f"{common} is the leading reason in every {_BREAKDOWN_NAMES.get(by, by)}."
         else:
             lead_sentence = f"{common} is the leading reason wherever one stands out."
 
@@ -2194,7 +2220,10 @@ def _count_breakdown(records, by: str, spec: dict, text: str, qtype: str) -> dic
         for row in named:
             tally[row["lead"]] = tally.get(row["lead"], 0) + 1
         common = max(tally, key=lambda label: tally[label])
-        lead_sentence = f"{common} is the leading theme in {tally[common]} of {len(ranked)} {plural}."
+        if tally[common] == len(ranked):
+            lead_sentence = f"{common} is the leading theme in every {noun}."
+        else:
+            lead_sentence = f"{common} is the leading theme in more {plural} than any other theme."
     elif ranked and not COMPILED:
         lead_sentence = "Themes aren't set up for this survey yet, so no theme is ranked."
     scope = _scope({**spec, "campus": "" if by == "campus" else spec["campus"]}, [base_group]) + f" · by {noun}"

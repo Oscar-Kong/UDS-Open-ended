@@ -730,6 +730,8 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("column-mapping", _mapping_check()))
     outcomes.append(("question-types", _question_types_check(records)))
     outcomes.append(("theme-builder", _theme_builder_check()))
+    outcomes.append(("profile-driven", _profile_driven_check()))
+    outcomes.append(("survey-end-to-end", _survey_end_to_end()))
     outcomes.append(("brevity-range", _brevity_range(records)))
     outcomes.append(("history-source", _history_source()))
     outcomes.append(("model-used", _model_used()))
@@ -1349,6 +1351,127 @@ def _theme_builder_check() -> list[str]:
                 problems.append(f"after a restart the profile has themes {restarted!r}, expected {labels}")
             if not path.is_file():
                 problems.append("the profile with approvals was not saved")
+        finally:
+            profiles.activate(profiles.load(profiles.DEFAULT_ID))
+    return problems
+
+
+def _approve(profile: dict, records, labels_or_count) -> dict:
+    """Approve suggested themes by label (or the first n) and return the updated profile."""
+    from pipeline import themes
+
+    suggested = themes.propose(records, profile)
+    if isinstance(labels_or_count, int):
+        chosen = {item["id"] for item in suggested[:labels_or_count]}
+    else:
+        chosen = {item["id"] for item in suggested if item["label"] in labels_or_count}
+    decisions = [
+        {"id": item["id"], "label": item["label"], "keywords": item["keywords"],
+         "status": "approved" if item["id"] in chosen else "suggested"}
+        for item in suggested
+    ]
+    return themes.apply_decisions(profile, decisions, records)
+
+
+def _profile_driven_check() -> list[str]:
+    """On an uploaded survey, samples, prompts, typos, charts, refusals, the checker and the
+    Evaluation tab all follow its profile, not the advantage survey."""
+    import tempfile
+
+    from pipeline import planner, profiles
+    from pipeline.chat import reply, system_prompt
+    from pipeline.evaluate import scenarios
+    from tests import synthetic
+
+    problems = []
+    if len(scenarios()) != 6:
+        problems.append(f"the UDS profile has {len(scenarios())} evaluation questions, expected 6")
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            profile, records, _ = _synthetic_survey("housing", "open", Path(folder))
+            profile = _approve(profile, records, ["Maintenance", "Rent", "Roommate"])
+            profiles.activate(profile)
+            shown = " ".join(q for group in profile["sample_questions"] for q in group["questions"]) + " " + profile["placeholder"]
+            if "housing" not in shown.lower() or "advantage" in shown.lower():
+                problems.append(f"Housing samples and placeholder read {shown!r}")
+            for name, prompt in (("writer", system_prompt()), ("planner", planner._system())):
+                if synthetic.HOUSING_QUESTION not in prompt:
+                    problems.append(f"the {name} prompt does not contain the housing question")
+                if re.search(r"(?i)\badvantage|northeastern", prompt):
+                    problems.append(f"the {name} prompt still mentions the advantage survey")
+            typo = answer(records, "What do people say about maintenence?")
+            if "maintenance" not in typo["headline"].lower() or "maintenence" in typo["headline"].lower():
+                problems.append(f"'maintenence' was not read as maintenance: {typo['headline']!r}")
+            college = answer(records, "What do Colege of Arts students say?")
+            if college.get("scope", "").split(" ·")[0] != "College of Arts" or not college.get("read_as"):
+                problems.append(f"'Colege of Arts' read as {college.get('scope')!r}, {college.get('read_as')}")
+            out = reply(records, "Compare by year", {})
+            dash = out.get("dashboard") or {}
+            if dash.get("kind") != "line" or [row["label"] for row in dash.get("rows") or []] != ["2022", "2023", "2024", "2025"]:
+                problems.append(f"Compare by year gave {dash.get('kind')} over {[r['label'] for r in dash.get('rows') or []]}")
+            salary = reply(records, "What is the average salary?", {})
+            if "doesn't include salary" not in salary["text"]:
+                problems.append(f"average salary did not refuse: {salary['text'][:80]!r}")
+            for question in ("What are the main themes?", "Compare by college", "What do people say about rent?",
+                             "How do College of Arts and College of Science differ?", "Compare by year",
+                             "What is the average salary?"):
+                result = reply(records, question, {})
+                problems += [f"Housing {question!r}: {item}" for item in _hard_failures(result["accuracy"])]
+                text = " ".join([result["text"], json_dumps(result.get("dashboard"))])
+                if re.search(r"(?i)\badvantage|\bstudents\b", text):
+                    problems.append(f"Housing {question!r} answer uses the advantage survey's words")
+            if scenarios():
+                problems.append("the six UDS evaluation questions run on the Housing profile")
+        finally:
+            profiles.activate(profiles.load(profiles.DEFAULT_ID))
+    if len(scenarios()) != 6:
+        problems.append("the UDS evaluation questions did not come back after switching back")
+    return problems
+
+
+def json_dumps(value) -> str:
+    import json as _json
+
+    return _json.dumps(value, default=str)
+
+
+def _survey_end_to_end() -> list[str]:
+    """Dataset B from upload to answers: map, set yes/no, approve 2 themes, then a stance,
+    a theme, a breakdown by school, and a refusal question; every check passes."""
+    import tempfile
+
+    from pipeline import mapping, profiles
+    from pipeline.chat import reply
+
+    problems = []
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            profile, records, _ = _synthetic_survey("advising", "yes_no_explain", Path(folder))
+            if profile["question_type"] != "yes_no_explain" or profile["group_names"].get("college") != "School":
+                problems.append(f"Advising profile mapped {profile['group_names']}")
+            profile = _approve(profile, records, 2)
+            if len(profile["themes"]) != 2:
+                problems.append(f"{len(profile['themes'])} themes approved, expected 2")
+            mapping.save_profile(profile, Path(folder))
+            profiles.activate(profile)
+            expectations = (
+                ("How many say yes, and how many say no?", "donut"),
+                ("What are the main themes?", "bars"),
+                ("Compare by school", "groupbars"),
+                ("How do women and men differ?", None),
+            )
+            for question, chart in expectations:
+                out = reply(records, question, {})
+                kind = (out.get("dashboard") or {}).get("kind")
+                if kind != chart:
+                    problems.append(f"{question!r} chart is {kind}, expected {chart}")
+                problems += [f"{question!r}: {item}" for item in _hard_failures(out["accuracy"])]
+                if chart is None and not out["text"].startswith("I can't answer"):
+                    problems.append(f"{question!r} did not refuse: {out['text'][:80]!r}")
+                if chart == "bars":
+                    labels = {row["label"] for row in out["dashboard"]["rows"]}
+                    if not labels <= {theme["label"] for theme in profile["themes"]}:
+                        problems.append(f"theme answer shows unapproved themes {labels}")
         finally:
             profiles.activate(profiles.load(profiles.DEFAULT_ID))
     return problems
@@ -2713,7 +2836,22 @@ def claim_problems(text: str, result: dict) -> list[str]:
                     problems.append(f"the summary calls {_reason_label(reason)} the leading reason, but it does not lead any group")
             else:
                 targets = named or list(range(len(slices)))
+                # "A most often name rent, and B most often name maintenance": each group
+                # is held to the reason written after it, not to the first reason.
+                paired = {}
+                if len(named) >= 2 and len(reasons) >= 2:
+                    spots = sorted(
+                        [(at, "group", index) for index in named for at, entity in entities if entity in groups[index]]
+                        + [(at, "reason", value) for at, (kind, value) in entities if kind == "reason"]
+                    )
+                    current = None
+                    for _, kind, value in spots:
+                        if kind == "group":
+                            current = value
+                        elif current is not None and current not in paired:
+                            paired[current] = value
                 for index in targets:
+                    reason = paired.get(index, reasons[0])
                     if leads[index] and leads[index] != reason:
                         group = slices[index].get("label") or "this slice"
                         problems.append(
