@@ -19,8 +19,30 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from pipeline.answer import answer
-from pipeline.corpus import load
+import pipeline.corpus as corpus
+from pipeline.answer import answer as _full_answer
+
+_REAL_LOAD = corpus.load
+_CORPUS: dict[str, list] = {}
+_ANSWERS: dict[tuple[int, str], dict] = {}
+
+
+def load(path=corpus.DATA_PATH):
+    """The corpus, read once per test run. app.py's Library reuses it through corpus.load."""
+    key = str(path)
+    if key not in _CORPUS:
+        _CORPUS[key] = _REAL_LOAD(path)
+    return _CORPUS[key]
+
+
+def answer(records, question, **options):
+    """answer() cached per question for this run. Callers copy a result before changing it."""
+    if options:
+        return _full_answer(records, question, **options)
+    key = (id(records), question)
+    if key not in _ANSWERS:
+        _ANSWERS[key] = _full_answer(records, question)
+    return _ANSWERS[key]
 
 CASES = [
     {
@@ -886,6 +908,7 @@ def main() -> int:
     parser.add_argument("--text", help="Score this summary against the question's packet.")
     args = parser.parse_args()
 
+    corpus.load = load  # app.py, imported by the connection checks, reads the same copy
     records = load()
     by_id = {record.id: record for record in records}
     cases = CASES + WORDING_CASES + BREAKDOWN_CASES + CHART_CASES

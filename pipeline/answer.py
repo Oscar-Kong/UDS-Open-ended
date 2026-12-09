@@ -1344,6 +1344,21 @@ THEME_PHRASES = {
 }
 
 
+# The reasons a comment's text names, worked out once per text. Counts are the
+# same as running every pattern on every call; only the repeated work is saved.
+_THEME_HITS: dict[str, tuple[str, ...]] = {}
+
+
+def _theme_hits(normalized: str) -> tuple[str, ...]:
+    hits = _THEME_HITS.get(normalized)
+    if hits is None:
+        if len(_THEME_HITS) > 500_000:
+            _THEME_HITS.clear()
+        hits = tuple(theme_id for theme_id, _, patterns in COMPILED if any(p.search(normalized) for p in patterns))
+        _THEME_HITS[normalized] = hits
+    return hits
+
+
 def _summarize(records: list[Record], label: str) -> dict:
     kept = [record for record in records if record.bucket != "exclude"]
     buckets = {name: 0 for name in ("pass", "label_only", "stance_only", "exclude")}
@@ -1355,17 +1370,15 @@ def _summarize(records: list[Record], label: str) -> dict:
         stance[record.stance or "unlabeled"] += 1
     themes = []
     pass_n = buckets["pass"]
-    for theme_id, theme_label, patterns in COMPILED:
-        explain = 0
-        short = 0
-        for record in records:
-            if record.bucket not in {"pass", "label_only"}:
-                continue
-            if any(pattern.search(record.normalized) for pattern in patterns):
-                if record.bucket == "pass":
-                    explain += 1
-                else:
-                    short += 1
+    tally = {theme_id: [0, 0] for theme_id, _, _ in COMPILED}
+    for record in records:
+        if record.bucket not in {"pass", "label_only"}:
+            continue
+        column = 0 if record.bucket == "pass" else 1
+        for theme_id in _theme_hits(record.normalized):
+            tally[theme_id][column] += 1
+    for theme_id, theme_label, _patterns in COMPILED:
+        explain, short = tally[theme_id]
         themes.append(
             {
                 "id": theme_id,
