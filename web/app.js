@@ -167,7 +167,7 @@ function addTurn(role, text, quotes, accuracy, findings, dashboard, modelName, s
   const later = [];
   const caveat = caveatLine(findings, dashboard);
   if (caveat) later.push(el("p", "evidence-line", caveat));
-  if (dashboard && (dashboard.kind === "bars" || dashboard.kind === "table" || dashboard.kind === "donut")) later.push(dashboardPanel(dashboard));
+  if (dashboard && CHART_KINDS.has(dashboard.kind)) later.push(dashboardPanel(dashboard));
   if (quotes && quotes.length) {
     const list = el("div", "quotes");
     quotes.forEach((quote) => {
@@ -360,6 +360,9 @@ function donutSvg(segments, total, size, title) {
   svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
   svg.setAttribute("width", String(size));
   svg.setAttribute("height", String(size));
+  // The page-wide icon rule sets svg to 20px; a chart keeps its own size.
+  svg.style.width = `${size}px`;
+  svg.style.height = `${size}px`;
   svg.setAttribute("class", "donut");
   svg.setAttribute("role", "img");
   svg.setAttribute("aria-label", title);
@@ -435,6 +438,15 @@ function donutFromRows(rows, title, size) {
   return donutBlock(segments, title, size);
 }
 
+const CHART_KINDS = new Set(["bars", "table", "donut", "donuts", "groupbars", "line"]);
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function svgEl(tag, attrs) {
+  const node = document.createElementNS(SVG_NS, tag);
+  Object.entries(attrs || {}).forEach(([key, value]) => node.setAttribute(key, String(value)));
+  return node;
+}
+
 function dashboardPanel(dashboard) {
   const panel = el("section", "dashboard");
   panel.setAttribute("aria-label", dashboard.title || "Counts");
@@ -442,8 +454,137 @@ function dashboardPanel(dashboard) {
   if (dashboard.note) panel.append(el("p", "dash-note", dashboard.note));
   if (dashboard.kind === "table") panel.append(dashboardTable(dashboard));
   else if (dashboard.kind === "donut") panel.append(donutFromRows(dashboard.rows, dashboard.title, 150));
+  else if (dashboard.kind === "donuts") panel.append(dashboardDonuts(dashboard));
+  else if (dashboard.kind === "groupbars") panel.append(dashboardGroupBars(dashboard));
+  else if (dashboard.kind === "line") panel.append(dashboardLine(dashboard));
   else panel.append(dashboardBars(dashboard));
+  if (dashboard.table) {
+    // The counts behind a breakdown chart, one click away.
+    const more = el("details", "dash-more");
+    more.append(el("summary", "", "Show the counts"));
+    more.append(dashboardTable(dashboard.table));
+    panel.append(more);
+  }
   return panel;
+}
+
+// Two groups side by side, each its own yes/no donut with its name above it.
+function dashboardDonuts(dashboard) {
+  const wrap = el("div", "donuts");
+  (dashboard.groups || []).forEach((group) => {
+    const cell = el("div", "donuts-cell");
+    cell.append(el("h4", "donuts-label", group.label));
+    cell.append(donutFromRows(group.rows, `How ${group.label} answered`, 120));
+    wrap.append(cell);
+  });
+  return wrap;
+}
+
+function chartLegend(items) {
+  const list = el("ul", "chart-legend");
+  list.setAttribute("aria-hidden", "true");
+  items.forEach(([label, color]) => {
+    const item = el("li", "");
+    const swatch = el("span", "swatch");
+    swatch.style.background = color;
+    item.append(swatch, el("span", "", label));
+    list.append(item);
+  });
+  return list;
+}
+
+// One split bar per group: red yes, black no, grey mixed or unsure. Small groups last, no bar.
+function dashboardGroupBars(dashboard) {
+  const wrap = el("div", "gbars-wrap");
+  wrap.append(chartLegend([["Yes", STANCE_COLORS.Yes], ["No", STANCE_COLORS.No], ["Mixed or unsure", STANCE_COLORS.Unsure]]));
+  const list = el("ul", "gbars");
+  list.setAttribute("aria-hidden", "true");
+  const said = [];
+  (dashboard.rows || []).forEach((row) => {
+    const item = el("li", row.enough ? "" : "is-few");
+    item.append(el("span", "gbar-label", row.label));
+    if (row.enough && row.yes_share != null) {
+      const track = el("span", "gbar-track");
+      const yes = el("span", "gbar-yes");
+      yes.style.width = `${row.yes_share}%`;
+      const no = el("span", "gbar-no");
+      no.style.width = `${row.no_share || 0}%`;
+      track.append(yes, no);
+      item.append(track, el("span", "gbar-value", `${row.yes_share}% yes`));
+      said.push(`${row.label} ${row.yes_share} percent yes, ${row.no_share || 0} percent no`);
+    } else {
+      item.append(el("span", "gbar-track is-empty"), el("span", "gbar-value", "Not enough comments"));
+      said.push(`${row.label} has not enough comments`);
+    }
+    list.append(item);
+  });
+  wrap.append(list);
+  wrap.append(el("p", "sr", `${dashboard.title}. ${said.join("; ")}.`));
+  return wrap;
+}
+
+// Yes share by year: a dot and value for each counted year, a break where a year has too few comments.
+function dashboardLine(dashboard) {
+  const rows = dashboard.rows || [];
+  const width = 640;
+  const height = 250;
+  const left = 36;
+  const right = 24;
+  const top = 26;
+  const bottom = 44;
+  const plotW = width - left - right;
+  const plotH = height - top - bottom;
+  const step = rows.length > 1 ? plotW / (rows.length - 1) : 0;
+  const x = (index) => left + (rows.length > 1 ? index * step : plotW / 2);
+  const y = (value) => top + plotH - (value / 100) * plotH;
+  const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, class: "line-chart", role: "img", "aria-hidden": "true" });
+  [0, 50, 100].forEach((value) => {
+    svg.append(svgEl("line", { x1: left, x2: width - right, y1: y(value), y2: y(value), stroke: "#C9C9C9", "stroke-width": 1 }));
+    const tick = svgEl("text", { x: left - 6, y: y(value) + 4, "text-anchor": "end", class: "line-axis" });
+    tick.textContent = `${value}%`;
+    svg.append(tick);
+  });
+  // Lines join consecutive counted years only, so a missing year shows as a gap.
+  let run = [];
+  const flush = () => {
+    if (run.length > 1) {
+      svg.append(svgEl("polyline", { points: run.join(" "), fill: "none", stroke: STANCE_COLORS.Yes, "stroke-width": 2.5 }));
+    }
+    run = [];
+  };
+  rows.forEach((row, index) => {
+    if (row.value == null) flush();
+    else run.push(`${x(index)},${y(row.value)}`);
+  });
+  flush();
+  const said = [];
+  rows.forEach((row, index) => {
+    const year = svgEl("text", { x: x(index), y: height - bottom + 20, "text-anchor": "middle", class: "line-axis" });
+    year.textContent = row.label;
+    svg.append(year);
+    if (row.value == null) {
+      const gap = svgEl("text", { x: x(index), y: top + plotH - 6, "text-anchor": "middle", class: "line-gap" });
+      gap.textContent = "too few";
+      svg.append(gap);
+      said.push(`${row.label} has too few comments`);
+      return;
+    }
+    svg.append(svgEl("circle", { cx: x(index), cy: y(row.value), r: 4.5, fill: STANCE_COLORS.Yes, stroke: "#FFFFFF", "stroke-width": 1.5 }));
+    const label = svgEl("text", { x: x(index), y: y(row.value) - 10, "text-anchor": "middle", class: "line-value" });
+    label.textContent = `${row.value}%`;
+    svg.append(label);
+    said.push(`${row.label} ${row.value} percent`);
+  });
+  const wrap = el("div", "line-wrap");
+  wrap.append(svg);
+  const counted = rows.filter((row) => row.value != null);
+  if (counted.length) {
+    const first = counted[0];
+    const last = counted[counted.length - 1];
+    wrap.append(el("p", "line-ends", `${first.label}: ${first.value}% said yes · ${last.label}: ${last.value}% said yes`));
+  }
+  wrap.append(el("p", "sr", `${dashboard.title}. ${said.join("; ")}.`));
+  return wrap;
 }
 
 function dashboardBars(dashboard) {

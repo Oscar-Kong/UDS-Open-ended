@@ -314,9 +314,9 @@ def _findings(result: dict) -> list[dict]:
                     (
                         f"Where the opening position is clear ({labeled:,} comments), "
                         f"{yes_share}% say yes ({stance.get('yes', 0):,}), "
-                        f"{stance.get('no', 0):,} say no, "
-                        f"{stance.get('mixed', 0):,} are mixed, and "
-                        f"{stance.get('unsure', 0):,} are unsure."
+                        f"{stance.get('no', 0):,} say no ({_share(stance.get('no', 0), labeled)}%), "
+                        f"{stance.get('mixed', 0):,} are mixed ({_share(stance.get('mixed', 0), labeled)}%), and "
+                        f"{stance.get('unsure', 0):,} are unsure ({_share(stance.get('unsure', 0), labeled)}%)."
                     )
                 ],
             }
@@ -369,7 +369,10 @@ def _breakdown_lines(breakdown: dict) -> list[str]:
         if not row.get("rank"):
             continue
         lead = (row.get("lead") or "none clears the floor").lower()
-        lines.append(f"{row['label']}: {row['comments']:,} comments, {row['yes_share']}% say yes, leading reason {lead}.")
+        lines.append(
+            f"{row['label']}: {row['comments']:,} comments, {row['yes']:,} yes, {row['no']:,} no, {row['unsure']:,} unsure, "
+            f"{row['yes_share']}% say yes and {row['no_share']}% say no, leading reason {lead}."
+        )
     if ranked:
         high, low = ranked[0], ranked[-1]
         lines.append(f"Highest yes: {high['label']} ({high['yes_share']}%). Lowest yes: {low['label']} ({low['yes_share']}%).")
@@ -447,11 +450,13 @@ def _dashboard(result: dict) -> dict | None:
     if support == "insufficient" or mode not in {"stance", "compare", "themes", "breakdown"}:
         return None
     if mode == "breakdown":
-        return _breakdown_table(result.get("breakdown") or {})
+        return _breakdown_chart(result.get("breakdown") or {})
     slices = result.get("slices") or []
     mentions = result.get("mentions") or {}
     if mode == "compare" and len(slices) >= 2:
-        return _compare_table(slices[:2], support, mentions)
+        if mentions.get("groups") or result.get("about_reasons"):
+            return _compare_table(slices[:2], support, mentions)
+        return _compare_donuts(slices[:2], support)
     if mode == "stance" and slices:
         return _stance_bars(slices[0])
     if mode == "themes" and slices:
@@ -472,8 +477,29 @@ def _stance_bars(piece: dict) -> dict | None:
     rows[max(range(len(rows)), key=lambda index: rows[index]["value"])]["lead"] = True
     note = f"Of {labeled:,} comments with a clear opening position."
     label = piece.get("label") or "All respondents"
-    title = "Opening position" if label == "All respondents" else f"Opening position · {label}"
+    title = "How students answered" if label == "All respondents" else f"How students answered · {label}"
     return {"kind": "donut", "title": title, "note": note, "rows": rows}
+
+
+def _compare_donuts(slices: list[dict], support: str) -> dict | None:
+    """Two small yes/no donuts side by side, one per group, from the Stance lines."""
+    groups = []
+    for piece in slices:
+        donut = _stance_bars(piece)
+        if donut is None:
+            return _compare_table(slices, support)
+        groups.append({"label": piece.get("label") or "Group", "rows": donut["rows"]})
+    names = [group["label"] for group in groups]
+    note = "Of the comments in each group with a clear opening answer."
+    if support == "thin":
+        note += " One side is thin, so the gap may be the sample size."
+    return {
+        "kind": "donuts",
+        "title": f"How students answered: {names[0]} and {names[1]}",
+        "note": note,
+        "groups": groups,
+        "rows": [dict(row, label=f"{group['label']} · {row['label']}") for group in groups for row in group["rows"]],
+    }
 
 
 def _reason_bars(piece: dict, mentions: dict | None = None) -> dict | None:
@@ -502,7 +528,7 @@ def _reason_bars(piece: dict, mentions: dict | None = None) -> dict | None:
         if label != "All respondents":
             title += f" · {label}"
     else:
-        title = "Reasons in the explanations" if label == "All respondents" else f"Reasons · {label}"
+        title = "Reasons students give" if label == "All respondents" else f"Reasons students give · {label}"
     note = "Share of explanations. A comment can name more than one reason."
     if focused:
         note += " The reason you asked about is highlighted."
@@ -546,46 +572,74 @@ def _compare_table(slices: list[dict], support: str, mentions: dict | None = Non
     note = "One side is thin, so the gap may be the sample size." if support == "thin" else "Same survey item and the same hard filter on each group."
     if mentions and mentions.get("topic"):
         note += f" Each column is the comments that mention {mentions['topic']}."
-    return {"kind": "table", "title": f"{columns[0]} and {columns[1]}", "note": note, "columns": columns, "rows": rows}
+    title = f"Comments that mention {mentions['topic']}: " if mentions and mentions.get("topic") else "Reasons students give: "
+    return {"kind": "table", "title": f"{title}{columns[0]} and {columns[1]}", "note": note, "columns": columns, "rows": rows}
 
 
-def _breakdown_table(breakdown: dict) -> dict | None:
-    """One row per group. A group under the comment floor shows "Not enough comments" and no rank."""
-    rows = []
-    for row in breakdown.get("rows") or []:
-        if row.get("enough"):
-            share = row.get("yes_share")
-            values = [
-                str(row["rank"]) if row.get("rank") else "—",
-                f"{row['comments']:,}",
-                f"{row['yes']:,}",
-                f"{row['no']:,}",
-                f"{row['unsure']:,}",
-                f"{share}%" if share is not None else "—",
-                row.get("lead") or "—",
-            ]
-        else:
-            values = ["—", f"{row['comments']:,}", "—", "—", "—", "Not enough comments", "—"]
-        rows.append({"label": row["label"], "values": values})
+def _breakdown_chart(breakdown: dict) -> dict | None:
+    """A bar per group (college, level, campus) or a line by year, plus the counts table.
+    Every figure is a Breakdown line in the packet."""
+    rows = breakdown.get("rows") or []
     if not rows:
         return None
     by = breakdown.get("by") or "group"
-    note = (
-        f"Yes share is among comments that open with a clear answer. "
-        f"Groups with fewer than {breakdown.get('min_comments', 20)} comments are not ranked."
-    )
+    points = []
+    for row in rows:
+        if row.get("enough") and row.get("yes_share") is not None:
+            text = f"{row['yes_share']}% yes"
+        else:
+            text = "Not enough comments"
+        points.append(
+            {
+                "label": row["label"],
+                "value": row.get("yes_share") if row.get("enough") else None,
+                "yes_share": row.get("yes_share"),
+                "no_share": row.get("no_share"),
+                "comments": row["comments"],
+                "enough": bool(row.get("enough")),
+                "text": text,
+            }
+        )
+    few = [point["label"] for point in points if not point["enough"]]
+    notes = []
+    if by == "year":
+        kind = "line"
+        counted = [point for point in points if point["value"] is not None]
+        if counted:
+            first, last = counted[0], counted[-1]
+            notes.append(f"{first['label']}: {first['value']}%. {last['label']}: {last['value']}%.")
+        if few:
+            notes.append(f"Too few comments to show: {', '.join(few)}.")
+    else:
+        kind = "groupbars"
+        notes.append("Red is yes, black is no, grey is mixed or unsure, among comments with a clear opening answer.")
+        if few:
+            notes.append("Groups with too few comments are listed last, with no bar.")
     if breakdown.get("caveat"):
-        note += " " + breakdown["caveat"]
+        notes.append(breakdown["caveat"])
     if breakdown.get("missing"):
-        note += f" {breakdown['missing']:,} comments with no campus recorded are left out."
+        notes.append(f"{breakdown['missing']:,} comments with no campus recorded are left out.")
     if breakdown.get("more"):
-        note += f" {breakdown['more']:,} more groups are not shown."
+        notes.append(f"{breakdown['more']:,} more groups are not shown: {', '.join(breakdown.get('cut') or [])}.")
+    table_rows = []
+    for row in rows:
+        if row.get("enough"):
+            values = [
+                f"{row['comments']:,}", f"{row['yes']:,}", f"{row['no']:,}", f"{row['unsure']:,}",
+                f"{row['yes_share']}%" if row.get("yes_share") is not None else "—", row.get("lead") or "—",
+            ]
+        else:
+            values = [f"{row['comments']:,}", "—", "—", "—", "Not enough comments", "—"]
+        table_rows.append({"label": row["label"], "values": values})
     return {
-        "kind": "table",
-        "title": f"Yes and no by {by}",
-        "note": note,
-        "columns": ["Rank", "Comments", "Yes", "No", "Unsure", "Yes share", "Leading reason"],
-        "rows": rows,
+        "kind": kind,
+        "title": f"Share of students saying yes, by {by}",
+        "note": " ".join(notes),
+        "rows": points,
+        "table": {
+            "columns": ["Comments", "Yes", "No", "Unsure", "Yes share", "Leading reason"],
+            "rows": table_rows,
+        },
     }
 
 

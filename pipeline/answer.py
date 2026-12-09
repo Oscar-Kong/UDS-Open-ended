@@ -468,6 +468,9 @@ def answer(
             )
 
     payload = _compose(text, mode, slices, focus, residual)
+    if mode == "compare":
+        # A comparison about reasons is a table of reasons; otherwise two yes/no donuts.
+        payload["about_reasons"] = bool(focus) or _asks_reasons(text)
     if mentions and mode != "unsupported":
         payload["basis"] = "mentions"
         payload["mentions"] = mentions
@@ -1498,6 +1501,7 @@ def _breakdown(records: list[Record], by: str, spec: dict) -> dict:
                 "unsure": stance["unsure"] if enough else None,
                 "clear": clear if enough else None,
                 "yes_share": yes_share if enough and clear else None,
+                "no_share": _pct(stance["no"], clear) if enough and clear else None,
                 "lead": lead["label"] if lead else None,
                 "lead_id": lead["id"] if lead else None,
                 "rank": None,

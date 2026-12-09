@@ -97,7 +97,7 @@ WORDING_CASES = [
         "support": "enough",
         "lead": "coop",
         "quotes": True,
-        "chart": "Reasons in the explanations",
+        "chart": "Reasons students give",
     },
     {
         "question": "What do employers say about Northeastern students?",
@@ -122,12 +122,12 @@ WORDING_CASES = [
     {
         "question": "What percent say yes in CPS?",
         "mode": "stance",
-        "chart": "Opening position · CPS",
+        "chart": "How students answered · CPS",
     },
     {
         "question": "yes",
         "support": "enough",
-        "chart": "Reasons in the explanations",
+        "chart": "Reasons students give",
     },
     {
         "question": "asdf qwerty",
@@ -167,7 +167,7 @@ WORDING_CASES = [
         "support": "enough",
         "mode": "breakdown",
         "breakdown_by": "college",
-        "chart": "Yes and no by college",
+        "chart": "Share of students saying yes, by college",
     },
     {
         "question": "How do undergraduate and graduate students differ?",
@@ -256,7 +256,7 @@ BREAKDOWN_CASES = [
         "rows": 9,
         "few": 0,
         "more": 0,
-        "chart": "Yes and no by college",
+        "chart": "Share of students saying yes, by college",
         "quotes": True,
     },
     {
@@ -266,7 +266,7 @@ BREAKDOWN_CASES = [
         "breakdown_by": "year",
         "rows": 11,
         "scope": "2016–2026 · by year",
-        "chart": "Yes and no by year",
+        "chart": "Share of students saying yes, by year",
     },
     {
         "question": "What is the yes share by level?",
@@ -274,7 +274,7 @@ BREAKDOWN_CASES = [
         "mode": "breakdown",
         "breakdown_by": "level",
         "rows": 3,
-        "chart": "Yes and no by level",
+        "chart": "Share of students saying yes, by level",
     },
     {
         "question": "What is the yes share by campus?",
@@ -286,7 +286,7 @@ BREAKDOWN_CASES = [
         "few": 2,
         "caveat": "Campus is unreliable before 2023.",
         "missing": 14406,
-        "chart": "Yes and no by campus",
+        "chart": "Share of students saying yes, by campus",
     },
     {
         "question": "What is the yes share by college at the Seattle campus?",
@@ -340,6 +340,29 @@ BREAKDOWN_CASES = [
         "scope": "2019–2021",
     },
 ]
+
+# Step 2c: each question type gets the chart that fits it, and every start-screen
+# sample gets the chart its heading names.
+CHART_CASES = [
+    {"question": "How many say yes, and how many say no?", "kind": "donut"},
+    {"question": "What percent say yes in CPS?", "kind": "donut"},
+    {"question": "How do CPS and CAMD students differ?", "kind": "donuts", "chart": "CPS and CAMD"},
+    {"question": "How do undergraduate and graduate students differ?", "kind": "donuts"},
+    {"question": "What is the main reason students feel they have an advantage?", "kind": "bars"},
+    {"question": "What do students say about the Northeastern name and reputation?", "kind": "bars"},
+    {"question": "give me yes and no count as per colleges", "kind": "groupbars"},
+    {"question": "What is the yes share by level?", "kind": "groupbars"},
+    {"question": "What is the yes share by campus?", "kind": "groupbars"},
+    {"question": "How has the yes share changed each year from 2016 to 2026?", "kind": "line"},
+    {"question": "How has the yes share changed each year for law students?", "kind": "line", "gaps": ["2023", "2026"]},
+    {"question": "What changed in the reasons after 2020?", "kind": "table"},
+    {"question": "Which reasons do undergraduate and graduate students give?", "kind": "table"},
+    {"question": "What is the average starting salary?", "kind": None},
+    {"question": "What do students in 2015 say?", "kind": None},
+    {"question": "How do students compare by colleges in 2015?", "kind": None},
+]
+
+START_HEADINGS = {"Donut chart": {"donut", "donuts"}, "Line graph": {"line"}, "Bar chart": {"bars", "groupbars"}, "Table": {"table"}, "No chart": {None}}
 
 # Pasted summaries scored without an LLM. "tidy" is the text after
 # chat.tidy_summary; "brevity" says whether a Brevity note is expected; "ok"
@@ -548,6 +571,8 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
         outcomes.append((case["id"], problems))
     outcomes.append(("breakdown-recount", _breakdown_recount(records)))
     outcomes.append(("breakdown-fallbacks", _breakdown_fallbacks(records)))
+    outcomes.append(("chart-numbers", _chart_numbers(records)))
+    outcomes.append(("start-screen-charts", _start_screen_charts(records)))
     outcomes.append(("headlines-plain", _headline_language(records)))
     outcomes.append(("spelled-retry", _spelled_retry(records)))
     outcomes.append(("failure-reasons", _failure_reasons()))
@@ -863,7 +888,7 @@ def main() -> int:
 
     records = load()
     by_id = {record.id: record for record in records}
-    cases = CASES + WORDING_CASES + BREAKDOWN_CASES
+    cases = CASES + WORDING_CASES + BREAKDOWN_CASES + CHART_CASES
     if args.question:
         cases = [{"question": args.question, "quotes": None}]
 
@@ -918,6 +943,12 @@ def check_packet(result: dict, by_id: dict, case: dict) -> list[str]:
             problems.append(f"expected no chart, found {title!r}")
         elif case["chart"] and case["chart"].lower() not in title.lower():
             problems.append(f"chart title is {title!r}, expected it to include {case['chart']!r}")
+    if "kind" in case:
+        from pipeline.chat import _dashboard
+
+        kind = (_dashboard(result) or {}).get("kind")
+        if kind != case["kind"]:
+            problems.append(f"chart kind is {kind}, expected {case['kind']}")
     if case.get("refusal"):
         headline = result.get("headline") or ""
         if not headline.startswith(case["refusal"]):
@@ -1019,6 +1050,86 @@ def _breakdown_fallbacks(records) -> list[str]:
                 problems.append(f"{case['question']!r}: {check['label']}: {check['detail']}")
         if "Breakdown" not in {block["agent"] for block in result["findings"]}:
             problems.append(f"{case['question']!r}: the packet has no Breakdown block")
+    return problems
+
+
+def _chart_values(chart: dict) -> list[str]:
+    """The figures a chart draws or writes: its rows, its groups' rows, and its counts table."""
+    cells = []
+    rows = list(chart.get("rows") or [])
+    for group in chart.get("groups") or []:
+        rows += group.get("rows") or []
+    for row in rows:
+        cells.append(str(row.get("text") or ""))
+        cells += [str(value) for value in row.get("values") or []]
+        for key in ("value", "yes_share", "no_share", "comments"):
+            if isinstance(row.get(key), int) and not isinstance(row.get(key), bool):
+                cells.append(f"{row[key]:,}")
+    for row in (chart.get("table") or {}).get("rows") or []:
+        cells += [str(value) for value in row.get("values") or []]
+    return cells
+
+
+def _chart_numbers(records) -> list[str]:
+    """Every number a chart shows is a number in the packet's counted lines, and a year with
+    too few comments is a gap in the line, not a point."""
+    from pipeline.chat import _dashboard, _findings
+
+    problems = []
+    for case in CHART_CASES:
+        result = answer(records, case["question"])
+        chart = _dashboard(result)
+        if not chart:
+            continue
+        packet = set()
+        for block in _findings(result):
+            for line in block.get("lines") or []:
+                packet.update(_numbers_in_text(line))
+        for cell in _chart_values(chart):
+            for number in _numbers_in_text(cell):
+                if number not in packet:
+                    problems.append(f"{case['question']!r}: chart shows {number:,}, which is not in the packet")
+        if case.get("gaps"):
+            gaps = [row["label"] for row in chart.get("rows") or [] if row.get("value") is None]
+            if gaps != case["gaps"]:
+                problems.append(f"{case['question']!r}: gaps are {gaps}, expected {case['gaps']}")
+        if chart.get("kind") in {"groupbars", "line"}:
+            few = [row for row in chart.get("rows") or [] if not row.get("enough")]
+            if any(row.get("value") is not None or row.get("text") != "Not enough comments" for row in few):
+                problems.append(f"{case['question']!r}: a group with too few comments has a value")
+            if chart["kind"] == "groupbars":
+                shown = [row.get("value") for row in chart["rows"] if row.get("enough")]
+                if shown != sorted(shown, reverse=True):
+                    problems.append(f"{case['question']!r}: bars are not sorted by yes share")
+                kinds = [row.get("enough") for row in chart["rows"]]
+                if kinds != sorted(kinds, reverse=True):
+                    problems.append(f"{case['question']!r}: a group with too few comments is not at the bottom")
+        if not (chart.get("title") or "").strip():
+            problems.append(f"{case['question']!r}: chart has no title")
+    return problems
+
+
+def _start_screen_charts(records) -> list[str]:
+    """Each sample question on the opening screen gets the chart its heading names."""
+    import html as _html
+
+    from pipeline.chat import _dashboard
+
+    page = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    starters = page[page.index('id="starters"') : page.index('class="composer-wrap"')]
+    problems = []
+    headings = re.findall(r"<h2>(.*?)</h2>(.*?)</div>", starters, flags=re.S)
+    if [name for name, _ in headings] != list(START_HEADINGS):
+        problems.append(f"start screen headings are {[name for name, _ in headings]}, expected {list(START_HEADINGS)}")
+    for name, body in headings:
+        for question in re.findall(r"<button[^>]*>(.*?)</button>", body):
+            question = _html.unescape(question)
+            kind = (_dashboard(answer(records, question)) or {}).get("kind")
+            if kind not in START_HEADINGS.get(name, set()):
+                problems.append(f"{question!r} is under {name} but gets chart kind {kind}")
+    for required in ("give me yes and no count as per colleges", "How has the yes share changed each year from 2016 to 2026?"):
+        if required not in starters:
+            problems.append(f"start screen is missing {required!r}")
     return problems
 
 
