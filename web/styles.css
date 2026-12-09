@@ -890,3 +890,41 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .dashboard .donut-legend { gap: 6px; font-size: 15px; }
 .dashboard .donut-legend li { grid-template-columns: 12px auto 1fr; gap: 8px; }
 .dashboard .donut-legend .swatch { width: 12px; height: 12px; }
+
+/* Collapsible sidebar (UI-4) */
+.app { transition: grid-template-columns 200ms ease; }
+.sidebar-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin: -8px -4px 0;
+  padding: 8px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--color-subtle);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.sidebar-toggle:hover { background: var(--color-muted); }
+.sidebar-toggle svg { transition: transform 200ms ease; }
+@media (min-width: 761px) {
+  .app.is-collapsed { grid-template-columns: 56px minmax(0, 1fr); }
+  .app.is-collapsed aside { padding-left: 8px; padding-right: 8px; overflow: hidden; }
+  .app.is-collapsed .brand-bar { margin: 0; padding: 7px 0; justify-content: center; }
+  .app.is-collapsed .brand-word,
+  .app.is-collapsed .brand-title,
+  .app.is-collapsed .new-chat,
+  .app.is-collapsed nav,
+  .app.is-collapsed .history,
+  .app.is-collapsed .side-note,
+  .app.is-collapsed .sidebar-toggle-label { display: none; }
+  .app.is-collapsed .sidebar-toggle { justify-content: center; margin: -8px 0 0; }
+  .app.is-collapsed .sidebar-toggle svg { transform: scaleX(-1); }
+}
+@media (max-width: 760px) {
+  .sidebar-toggle { display: none; }
+}

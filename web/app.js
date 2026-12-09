@@ -1279,6 +1279,37 @@ async function saveSettings(body, options) {
   if (!silent) loadModels();
 }
 
+const SIDEBAR_KEY = "uds-sidebar";
+
+function applySidebar(collapsed) {
+  document.querySelector(".app").classList.toggle("is-collapsed", collapsed);
+  const toggle = document.getElementById("sidebar-toggle");
+  toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  toggle.setAttribute("aria-label", collapsed ? "Show menu" : "Hide menu");
+  const label = toggle.querySelector(".sidebar-toggle-label");
+  if (label) label.textContent = collapsed ? "Show menu" : "Hide menu";
+}
+
+document.getElementById("sidebar-toggle").addEventListener("click", () => {
+  const collapsed = !document.querySelector(".app").classList.contains("is-collapsed");
+  applySidebar(collapsed);
+  try {
+    localStorage.setItem(SIDEBAR_KEY, collapsed ? "collapsed" : "open");
+  } catch (error) {
+    /* storage may be unavailable; the choice just will not persist */
+  }
+});
+
+(function restoreSidebar() {
+  let stored = null;
+  try {
+    stored = localStorage.getItem(SIDEBAR_KEY);
+  } catch (error) {
+    stored = null;
+  }
+  if (stored === "collapsed") applySidebar(true);
+})();
+
 function setGreeting() {
   const hour = new Date().getHours();
   const part = hour < 12 ? "morning" : hour < 17 ? "afternoon" : "evening";
