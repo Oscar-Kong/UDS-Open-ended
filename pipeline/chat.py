@@ -34,7 +34,9 @@ SYSTEM = (
     "Explain differences in everyday words, such as 'came up about as often', 'more often', or 'less likely'. "
     "Write every number as digits, with a comma for thousands, such as 9,931. Never spell a number out in words, "
     "even at the start of a sentence; rephrase the sentence instead. "
-    "Use only numbers that appear in the findings. "
+    "Use only numbers that appear in the findings, each exactly as written there. "
+    "Never add, subtract, multiply, average, or otherwise combine numbers, and never add counts from different groups into a total. "
+    "In a comparison, give each group's own figure side by side, as in '64% vs 46%'. "
     "Do not use statistics words: points, percentage points, share, slice, stance, support, explanations, short labels, "
     "respondents, n=, or distribution. Say students or comments instead; in the findings, explanations means comments that give a reason. "
     "Do not give opinions or judgments: never write surprising, notably, interestingly, remarkably, or it is worth noting. "
@@ -117,14 +119,11 @@ def _reply(records: list[Record], message: str, settings: dict, result: dict) ->
     key = (settings.get("api_key") or "").strip()
     if not key:
         return _with_accuracy(_template(result), result, records, "Filtered counts")
+    attempts: list = []
     try:
-        text = _written_summary(message, packet, settings, result, records)
+        text = _written_summary(message, packet, settings, result, records, attempts)
     except SummaryRejected as exc:
-        grounded = _template(result)
-        note = f"The LLM summary was not used because {exc}. The counted summary is shown instead."
-        outcome = _with_accuracy(grounded, result, records, "Filtered counts", note, rejected=True)
-        outcome["accuracy"]["failed_check"] = exc.check
-        return outcome
+        return _rejected(result, records, str(exc), exc.check, exc.attempts)
     except Exception as exc:  # noqa: BLE001 — one retry already ran inside _complete
         grounded = _template(result)
         reason = failure_reason(exc, settings)
@@ -138,45 +137,75 @@ def _reply(records: list[Record], message: str, settings: dict, result: dict) ->
         "findings": findings,
         "dashboard": result.get("dashboard"),
     }
-    return _with_accuracy(payload, result, records, "LLM")
+    outcome = _with_accuracy(payload, result, records, "LLM")
+    # Last guard: whatever path got here, a summary that fails a hard check is never shown.
+    hard = [check for check in outcome["accuracy"]["checks"] if not check["ok"]]
+    if hard:
+        attempts.append({"attempt": len(attempts) + 1, "check": hard[0]["label"], "detail": hard[0]["detail"]})
+        reason = f"it failed the {hard[0]['label']} check ({hard[0]['detail'].rstrip('.')})"
+        return _rejected(result, records, reason, hard[0]["label"], attempts)
+    if attempts:
+        outcome["accuracy"]["attempts"] = attempts
+    return outcome
+
+
+def _rejected(result: dict, records, reason: str, check: str, attempts: list) -> dict:
+    """The counted summary, with why the LLM summary was not used and each failed attempt."""
+    grounded = _template(result)
+    note = f"The LLM summary was not used because {reason}. The counted summary is shown instead."
+    outcome = _with_accuracy(grounded, result, records, "Filtered counts", note, rejected=True)
+    outcome["accuracy"]["failed_check"] = check
+    outcome["accuracy"]["attempts"] = attempts
+    return outcome
 
 
 class SummaryRejected(Exception):
     """The model answered, but twice in a form the checks cannot verify."""
 
-    def __init__(self, reason: str, check: str = "Numbers"):
+    def __init__(self, reason: str, check: str = "Numbers", attempts: list | None = None):
         super().__init__(reason)
         self.check = check
+        self.attempts = list(attempts or [])
 
 
 FIX_NUMBERS = (
     "\n\nYour last summary wrote a number in words. Write it again with every number as digits, "
-    "such as 9,931, and rephrase any sentence that starts with a number."
+    "such as 9,931, and rephrase any sentence that starts with a number. Write 3 to 4 sentences (a refusal may be 1 to 2)."
 )
 
 FIX_CHECK = (
     "\n\nYour last summary failed the {check} check: {detail} "
     "Write it again using only the figures, groups, and reasons in the packet, "
-    "and make every comparison word match the numbers."
+    "and make every comparison word match the numbers. "
+    "Copy every number exactly as it appears in the packet: do not add, subtract, average, or combine numbers, "
+    "and never total counts from different groups; give each group's own figure side by side. "
+    "Write 3 to 4 sentences (a refusal may be 1 to 2)."
 )
 
 
-def _written_summary(message: str, packet: dict, settings: dict, result: dict | None = None, records=None) -> str:
-    """The model's paragraph, tidied. A summary that fails a check is retried once with the
-    reason, then rejected so the counted summary is shown instead."""
+def _written_summary(
+    message: str, packet: dict, settings: dict, result: dict | None = None, records=None, attempts: list | None = None
+) -> str:
+    """The model's paragraph, tidied. A summary that fails a hard check is retried once with
+    the exact reason, then rejected so the counted summary is shown instead. Each failed
+    attempt is added to attempts as {attempt, check, detail}."""
+    attempts = [] if attempts is None else attempts
     text = tidy_summary(_complete(message, packet, settings))
     failed = _failed_check(text, result, records)
     if text and not failed:
         return text
+    if failed:
+        attempts.append({"attempt": 1, "check": failed[0], "detail": failed[1]})
     extra = (FIX_NUMBERS if spelled_numbers(text) else FIX_CHECK.format(check=failed[0], detail=failed[1])) if text else ""
     text = tidy_summary(_complete(message, packet, settings, extra=extra))
     if not text:
         raise RuntimeError("The LLM response did not include a summary.")
-    if spelled_numbers(text):
-        raise SummaryRejected("it wrote a number in words twice")
     failed = _failed_check(text, result, records)
     if failed:
-        raise SummaryRejected(f"it failed the {failed[0]} check twice ({failed[1].rstrip('.')})", failed[0])
+        attempts.append({"attempt": 2, "check": failed[0], "detail": failed[1]})
+        if spelled_numbers(text):
+            raise SummaryRejected("it wrote a number in words twice", "Numbers", attempts)
+        raise SummaryRejected(f"it failed the {failed[0]} check twice ({failed[1].rstrip('.')})", failed[0], attempts)
     return text
 
 
@@ -218,10 +247,24 @@ def tidy_summary(text: str) -> str:
     return " ".join(kept)
 
 
+# "64% vs. 46%" and "e.g. co-op" do not end a sentence.
+_ABBREVIATIONS = re.compile(r"(?:\b(?:vs|e\.g|i\.e|approx|cf)\.)$", re.I)
+
+
 def split_sentences(text: str) -> list[str]:
-    """Split after . ! or ? followed by a space and a capital letter, digit, or quotation mark."""
+    """Split after . ! or ? followed by a space and a capital letter, digit, or quotation mark,
+    but not after an abbreviation such as vs. or e.g."""
     parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"\u201c'])", (text or "").strip())
-    return [part.strip() for part in parts if part.strip()]
+    sentences: list[str] = []
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        if sentences and _ABBREVIATIONS.search(sentences[-1]):
+            sentences[-1] = f"{sentences[-1]} {part}"
+        else:
+            sentences.append(part)
+    return sentences
 
 
 def _same_point(left: set[str], right: set[str]) -> bool:

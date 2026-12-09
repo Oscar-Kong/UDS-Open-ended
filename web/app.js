@@ -827,8 +827,9 @@ function dashboardTable(dashboard) {
 function statusLine(accuracy, modelName, source, dataset) {
   const answered = source === "model";
   const failed = !answered && Boolean(accuracy.note);
-  const state = answered ? "LLM answered" : accuracy.rejected ? "LLM summary not used" : failed ? "LLM did not respond" : NO_MODEL_LABEL;
-  const checks = accuracy.ok ? "checks passed" : "a check failed";
+  const state = answered ? "LLM answered" : accuracy.rejected ? "LLM summary not used: a check failed" : failed ? "LLM did not respond" : NO_MODEL_LABEL;
+  // A rejected LLM summary is never shown; the counted summary below it is what the checks describe.
+  const checks = accuracy.rejected ? "counted summary shown" : accuracy.ok ? "checks passed" : "a check failed";
   const box = document.createElement("details");
   box.className = `status${answered ? "" : " is-off"}${accuracy.ok ? "" : " is-bad"}`;
   if (!accuracy.ok) box.open = true;
@@ -844,6 +845,9 @@ function statusLine(accuracy, modelName, source, dataset) {
     body.append(el("p", "", `Read ${fixes}.`));
   }
   if (accuracy.note) body.append(el("p", "", accuracy.note));
+  (accuracy.attempts || []).forEach((item) => {
+    body.append(el("p", "attempt", `Attempt ${item.attempt}: failed the ${item.check} check. ${item.detail}`));
+  });
   const list = el("ul", "");
   accuracy.checks.forEach((check) => {
     const word = !check.ok ? "Fail" : check.warn ? "Note" : "Pass";

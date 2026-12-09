@@ -734,6 +734,7 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("survey-end-to-end", _survey_end_to_end()))
     outcomes.append(("excluded-fields", _excluded_fields_check(records)))
     outcomes.append(("upload-cleanup", _upload_cleanup_check()))
+    outcomes.append(("no-llm-arithmetic", _no_llm_arithmetic(records)))
     outcomes.append(("brevity-range", _brevity_range(records)))
     outcomes.append(("history-source", _history_source()))
     outcomes.append(("model-used", _model_used()))
@@ -882,6 +883,67 @@ def _grounding_retry(records) -> list[str]:
             problems.append("the counted summary shown instead fails a check")
     finally:
         chat._complete = original
+    return problems
+
+
+def _no_llm_arithmetic(records) -> list[str]:
+    """A summary that adds group counts into a total (7,648 = 3,143 + 4,505) fails the Numbers
+    check, is retried once with the reason, and falls back to the counted summary if the retry
+    fails too. A good retry is shown. A 2-sentence summary gets a Brevity note, even when it
+    contains "vs.". The system prompt forbids arithmetic."""
+    import pipeline.chat as chat
+    from pipeline.chat import tidy_summary
+
+    problems = []
+    if "never add counts from different groups" not in chat.SYSTEM:
+        problems.append("the system prompt does not forbid combining group counts")
+    question = "whats the most cited benefit of northeastern education and present that by graduate v/s undergraduate"
+    result = answer(records, question)
+    bad = (
+        "7,648 comments mention co-op and internships across both groups. "
+        "Graduates and undergraduates both name co-op most often. The quotations show how they put it."
+    )
+    calls: list[str] = []
+    original = chat._complete
+    try:
+        chat._complete = lambda message, packet, settings, extra="": (calls.append(extra), bad)[1]
+        outcome = chat._reply(records, question, {"api_key": "test"}, result)
+        accuracy = outcome.get("accuracy") or {}
+        attempts = accuracy.get("attempts") or []
+        if len(calls) != 2 or "Numbers check" not in calls[1] or "7,648" not in calls[1]:
+            problems.append(f"the retry was not asked with the exact reason: {calls[-1:]!r}")
+        if "3 to 4 sentences" not in (calls[-1] if calls else ""):
+            problems.append("the retry does not ask for 3 to 4 sentences")
+        counted = tidy_summary(result.get("summary") or result.get("headline") or "")
+        if outcome.get("text") != counted or outcome.get("source") != "filter":
+            problems.append(f"the bad summary was shown: {outcome.get('text')!r}")
+        if not accuracy.get("rejected") or [a.get("check") for a in attempts] != ["Numbers", "Numbers"]:
+            problems.append(f"attempts not recorded as rejected: {attempts!r}")
+        if "7,648" in (outcome.get("text") or ""):
+            problems.append("7,648 reached the shown answer")
+        # A good retry is shown with every check passing.
+        good = counted
+        calls.clear()
+        replies = iter([bad, good])
+        chat._complete = lambda message, packet, settings, extra="": (calls.append(extra), next(replies))[1]
+        outcome = chat._reply(records, question, {"api_key": "test"}, result)
+        accuracy = outcome.get("accuracy") or {}
+        if outcome.get("source") != "model" or outcome.get("text") != good or not accuracy.get("ok"):
+            problems.append(f"the good retry was not shown with checks passing: {outcome.get('source')}, {accuracy.get('ok')}")
+        if [a.get("attempt") for a in accuracy.get("attempts") or []] != [1]:
+            problems.append("the failed first attempt is not listed under Details")
+    finally:
+        chat._complete = original
+    for short in (
+        "Co-op is the most cited benefit. Graduates and undergraduates both name it.",
+        "Co-op leads at 64% vs. 46%. Undergraduates name it more often.",
+    ):
+        scored = score_output(result, short, records)
+        brevity = next((c for c in scored["checks"] if c["label"] == "Brevity"), {})
+        if brevity.get("ok", True) and not brevity.get("warn"):
+            problems.append(f"no Brevity note for a 2-sentence summary: {short!r}")
+    if len(chat.split_sentences("It is 64% vs. 46%. E.g. co-op. Done.")) != 3:
+        problems.append("split_sentences breaks after vs.")
     return problems
 
 
