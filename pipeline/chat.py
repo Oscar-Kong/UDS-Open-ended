@@ -11,6 +11,7 @@ import json
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from pipeline.answer import answer
@@ -101,8 +102,8 @@ def _reply(records: list[Record], message: str, settings: dict, result: dict) ->
         return _with_accuracy(grounded, result, records, "Filtered counts", note, rejected=True)
     except Exception as exc:  # noqa: BLE001 — one retry already ran inside _complete
         grounded = _template(result)
-        reason = _short_error(exc)
-        note = f"The LLM did not respond ({reason}). This score is for the filtered summary."
+        reason = failure_reason(exc, settings)
+        note = f"The LLM did not respond: {reason}. This answer is the counted summary instead."
         return _with_accuracy(grounded, result, records, "Filtered counts", note)
     payload = {
         "text": text,
@@ -175,6 +176,38 @@ def _same_point(left: set[str], right: set[str]) -> bool:
     if shared == len(small) and len(small) >= 4:
         return True
     return shared / len(small | large) >= 0.8
+
+
+def failure_reason(exc: Exception, settings: dict) -> str:
+    """One plain sentence on why the call failed. Never contains the key."""
+    base = settings.get("base_url") or ""
+    text = str(exc)
+    lowered = text.lower()
+    if isinstance(exc, TimeoutError) or "timed out" in lowered or "timeout" in lowered:
+        if is_local(base):
+            return "the local model did not answer in time; it may still be loading"
+        return "the request timed out"
+    code = re.search(r"http (\d{3})", lowered)
+    if code:
+        number = code.group(1)
+        if number == "429":
+            return "the service is limiting requests (HTTP 429); wait and try again"
+        if number in {"401", "403"}:
+            return "the key was refused (HTTP " + number + "); check the key for this endpoint"
+        if number == "404":
+            return "the endpoint path or model name was not found (HTTP 404); check the endpoint and model"
+        if number == "400" and "model" in lowered:
+            return "the model name was not accepted (HTTP 400); check the model name"
+        if number == "400":
+            return "the service rejected the request (HTTP 400)"
+        detail = _short_error(exc)
+        return f"the service returned HTTP {number}" + (f": {detail}" if detail and not detail.startswith("HTTP") else "")
+    if isinstance(exc, urllib.error.URLError) or "urlopen error" in lowered or "connection refused" in lowered or "name or service not known" in lowered or "failed to establish" in lowered:
+        if is_local(base):
+            return "nothing is serving that local endpoint; check the local model is running"
+        return "the endpoint could not be reached; check the endpoint address"
+    message = _short_error(exc)
+    return message or "the service did not return a summary"
 
 
 def _short_error(exc: Exception) -> str:
@@ -550,6 +583,15 @@ def _retry_pause(exc: Exception) -> bool:
     return "starting" in text or "wait a moment" in text
 
 
+def is_local(base: str) -> bool:
+    host = urllib.parse.urlparse(base or "").hostname or ""
+    return host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+
+
+def is_gemini(base: str) -> bool:
+    return "generativelanguage.googleapis.com" in (base or "")
+
+
 def _post(system: str, user: str, settings: dict, *, max_tokens: int, timeout: int, temperature: float = 0.2) -> str:
     base = (settings.get("base_url") or "https://api.openai.com/v1").rstrip("/")
     model = settings.get("model") or "gpt-4o-mini"
@@ -563,7 +605,15 @@ def _post(system: str, user: str, settings: dict, *, max_tokens: int, timeout: i
         ],
     }
     if "dashlab" in base:
+        # Dash-only: turn off the model's hidden reasoning pass.
         payload["think"] = False
+    elif is_gemini(base):
+        # Gemini thinks before it answers; keep that short and leave room for the reply.
+        payload["reasoning_effort"] = "low"
+        payload["max_tokens"] = max_tokens + 1024
+    if is_local(base):
+        # The first call to a local server loads the model into memory.
+        timeout = max(timeout, 300)
     request = urllib.request.Request(
         base + "/chat/completions",
         data=json.dumps(payload).encode("utf-8"),

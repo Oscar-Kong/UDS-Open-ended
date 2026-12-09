@@ -253,7 +253,12 @@ function factsShell(wait) {
     side.append(section);
   });
   const status = el("p", "status is-wait");
-  status.append(el("span", "status-dot"), el("span", "", latestModel.has_key ? "Asking the LLM…" : "LLM off · counts only"));
+  const waiting = !latestModel.has_key
+    ? "LLM off · counts only"
+    : isLocalEndpoint(latestModel.base_url)
+    ? "Loading the local model…"
+    : "Asking the LLM…";
+  status.append(el("span", "status-dot"), el("span", "", waiting));
   side.append(status);
   return side;
 }
@@ -544,6 +549,14 @@ const PLANNER_LABELS = {
   hybrid: "Hybrid · LLM when the rules cannot answer",
   on: "On · LLM plans every question",
 };
+
+function isLocalEndpoint(url) {
+  try {
+    return ["localhost", "127.0.0.1", "::1", "0.0.0.0"].includes(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
 
 function endpointHost(url) {
   try {

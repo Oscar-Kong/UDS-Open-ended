@@ -396,7 +396,99 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
         outcomes.append((case["id"], problems))
     outcomes.append(("headlines-plain", _headline_language(records)))
     outcomes.append(("spelled-retry", _spelled_retry(records)))
+    outcomes.append(("failure-reasons", _failure_reasons()))
+    outcomes.append(("provider-requests", _provider_requests()))
     return outcomes
+
+
+def _failure_reasons():
+    """Each kind of failure maps to a plain cause, and the key never leaks."""
+    import urllib.error
+    from pipeline.chat import failure_reason
+
+    remote = {"base_url": "https://api.openai.com/v1", "api_key": "sk-secret-value-1234"}
+    local = {"base_url": "http://localhost:11434/v1", "api_key": ""}
+    gemini = {"base_url": "https://generativelanguage.googleapis.com/v1beta/openai/", "api_key": "AIzaSECRETKEY"}
+    checks = [
+        (RuntimeError("HTTP 429: too many"), remote, "429"),
+        (RuntimeError("HTTP 401: bad key"), gemini, "refused"),
+        (RuntimeError("HTTP 404: no such model"), remote, "not found"),
+        (RuntimeError("HTTP 400: model gemma9 missing"), remote, "model name"),
+        (TimeoutError(), local, "loading"),
+        (urllib.error.URLError("Connection refused"), local, "local model is running"),
+        (urllib.error.URLError("Connection refused"), remote, "could not be reached"),
+    ]
+    problems = []
+    for exc, settings, expected in checks:
+        reason = failure_reason(exc, settings)
+        if expected not in reason:
+            problems.append(repr(exc) + " gave " + repr(reason) + ", expected to mention " + repr(expected))
+        for secret in ("sk-secret-value-1234", "AIzaSECRETKEY"):
+            if secret in reason:
+                problems.append("the key leaked into the failure reason for " + repr(exc))
+    return problems
+
+
+def _provider_requests():
+    """Each provider gets the right request body and timeout; only Dash gets think:false."""
+    import io
+    import json as _json
+    import urllib.request
+    import pipeline.chat as chat
+
+    captured = {}
+
+    class _Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(request, timeout=0):
+        captured["body"] = _json.loads(request.data.decode("utf-8"))
+        captured["url"] = request.full_url
+        captured["timeout"] = timeout
+        return _Resp(b'{"choices":[{"message":{"content":"ok."}}]}')
+
+    problems = []
+    original = urllib.request.urlopen
+    urllib.request.urlopen = fake_urlopen
+    try:
+        cases = {
+            "dash": "https://api-llm.dashlab.studio/v1",
+            "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/",
+            "ollama": "http://localhost:11434/v1",
+            "openai": "https://api.openai.com/v1",
+        }
+        for name, base in cases.items():
+            captured.clear()
+            chat._post("sys", "user", {"base_url": base, "api_key": "k", "model": "m"}, max_tokens=300, timeout=180)
+            body = captured["body"]
+            if "//chat/completions" in captured["url"]:
+                problems.append(name + ": double slash in " + captured["url"])
+            if name == "dash" and body.get("think") is not False:
+                problems.append("dash: think:false not sent")
+            if name != "dash" and "think" in body:
+                problems.append(name + ": think was sent to a non-Dash endpoint")
+            if name == "gemini":
+                if body.get("reasoning_effort") != "low":
+                    problems.append("gemini: reasoning_effort low not sent")
+                if body.get("max_tokens", 0) <= 300:
+                    problems.append("gemini: max_tokens was not raised for thinking")
+            elif "reasoning_effort" in body:
+                problems.append(name + ": reasoning_effort sent to a non-Gemini endpoint")
+            if name == "ollama" and captured["timeout"] < 300:
+                problems.append("ollama: first-call timeout " + str(captured["timeout"]) + " is too short")
+            if name == "openai" and captured["timeout"] != 180:
+                problems.append("openai: timeout was changed")
+        captured.clear()
+        chat._post("s", "u", {"base_url": "https://api.openai.com/v1/", "api_key": "k", "model": "m"}, max_tokens=10, timeout=5)
+        if "//chat/completions" in captured["url"]:
+            problems.append("trailing slash made a double slash")
+    finally:
+        urllib.request.urlopen = original
+    return problems
 
 
 def _case_values(result: dict) -> dict:
