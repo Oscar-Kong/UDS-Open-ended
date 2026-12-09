@@ -14,6 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from pipeline import profiles
 from pipeline.answer import answer
 from pipeline.check_accuracy import score_output, spelled_numbers
 from pipeline.corpus import Record, survey_question
@@ -318,6 +319,8 @@ def _findings(result: dict) -> list[dict]:
     """Stat passes. The writer may use these figures and no others."""
     blocks = []
     show_reasons = result.get("support") != "insufficient"
+    # Stance figures exist only for a yes/no survey item (step 5d).
+    yes_no = profiles.active().get("question_type", "yes_no_explain") == "yes_no_explain"
     for piece in result.get("slices") or []:
         label = piece.get("label") or "All respondents"
         buckets = piece.get("buckets") or {}
@@ -338,7 +341,8 @@ def _findings(result: dict) -> list[dict]:
                 ],
             }
         )
-        blocks.append(
+        if yes_no:
+            blocks.append(
             {
                 "agent": "Stance",
                 "label": label,
@@ -366,8 +370,10 @@ def _findings(result: dict) -> list[dict]:
             )
         if lines:
             blocks.append({"agent": "Reasons", "label": label, "lines": lines})
+    if result.get("rating"):
+        blocks.append({"agent": "Rating", "label": "Ratings", "lines": _rating_lines(result["rating"])})
     if result.get("mode") == "breakdown" and show_reasons:
-        blocks.append({"agent": "Breakdown", "label": f"By {(result.get('breakdown') or {}).get('by', 'group')}", "lines": _breakdown_lines(result["breakdown"])})
+        blocks.append({"agent": "Breakdown", "label": f"By {_noun((result.get('breakdown') or {}).get('by', 'group'))}", "lines": _breakdown_lines(result["breakdown"])})
     pieces = result.get("slices") or []
     if len(pieces) == 2 and show_reasons:
         blocks.append({"agent": "Compare", "label": "Both groups", "lines": _compare_lines(pieces)})
@@ -391,11 +397,29 @@ def _findings(result: dict) -> list[dict]:
     return blocks
 
 
+def _rating_lines(rating: dict) -> list[str]:
+    """Every rating figure the writer may use, counted in code."""
+    n = rating.get("n") or 0
+    if not n:
+        return ["No response in this slice has a rating."]
+    counts = rating.get("counts") or {}
+    lines = [f"{n:,} ratings. Average rating {rating.get('average')} out of {max(rating.get('high') or 5, 5)}."]
+    for value in sorted(counts):
+        lines.append(f"Rating {value}: {counts[value]:,} ({_share(counts[value], n)}%).")
+    if rating.get("matched") is not None:
+        values = rating.get("selected") or []
+        listed = " or ".join(str(value) for value in values)
+        lines.append(f"Ratings of {listed}: {rating['matched']:,} of {n:,} ({_share(rating['matched'], n)}%).")
+    return lines
+
+
 def _breakdown_lines(breakdown: dict) -> list[str]:
     """Every figure a breakdown summary may use: one line per ranked group, then the small,
     cut, and missing groups. Groups under the floor carry no yes figure."""
     rows = breakdown.get("rows") or []
     ranked = sorted((row for row in rows if row.get("rank")), key=lambda row: row["rank"])
+    if breakdown.get("metric") in {"comments", "average"}:
+        return _count_breakdown_lines(breakdown, rows, ranked)
     lines = []
     for row in rows:
         if not row.get("rank"):
@@ -424,6 +448,28 @@ def _breakdown_lines(breakdown: dict) -> list[str]:
         lines.append(f"{breakdown['missing']:,} comments with no campus recorded are left out.")
     if breakdown.get("caveat"):
         lines.append(breakdown["caveat"])
+    return lines
+
+
+def _count_breakdown_lines(breakdown: dict, rows: list[dict], ranked: list[dict]) -> list[str]:
+    lines = []
+    for row in rows:
+        if not row.get("enough"):
+            continue
+        text = f"{row['label']}: {row['comments']:,} comments ({row['share']}% of comments)"
+        if row.get("average") is not None:
+            text += f", average rating {row['average']} from {row['ratings']:,} ratings"
+        if row.get("lead"):
+            text += f", leading theme {row['lead'].lower()}"
+        lines.append(text + ".")
+    few = [row for row in rows if not row.get("enough")]
+    if few:
+        listed = ", ".join(f"{row['label']} ({row['comments']:,} comments)" for row in few)
+        lines.append(f"Too few comments to compare (under {breakdown.get('min_comments', 5)}): {listed}.")
+    if breakdown.get("cut"):
+        lines.append(f"Not shown ({breakdown.get('max_rows')}-row limit): {', '.join(breakdown['cut'])}.")
+    if breakdown.get("missing"):
+        lines.append(f"{breakdown['missing']:,} comments with no campus recorded are left out.")
     return lines
 
 
@@ -479,8 +525,10 @@ def _dashboard(result: dict) -> dict | None:
     """A chart or table for count, comparison, and reason questions. Refusals stay text."""
     mode = result.get("mode")
     support = result.get("support")
-    if support == "insufficient" or mode not in {"stance", "compare", "themes", "breakdown"}:
+    if support == "insufficient" or mode not in {"stance", "compare", "themes", "breakdown", "rating"}:
         return None
+    if mode == "rating":
+        return _rating_chart(result.get("rating") or {})
     if mode == "breakdown":
         return _breakdown_chart(result.get("breakdown") or {})
     slices = result.get("slices") or []
@@ -608,12 +656,87 @@ def _compare_table(slices: list[dict], support: str, mentions: dict | None = Non
     return {"kind": "table", "title": f"{title}{columns[0]} and {columns[1]}", "note": note, "columns": columns, "rows": rows}
 
 
+def _noun(by: str) -> str:
+    """The profile's own name for a grouping ("school"), else the grouping."""
+    from pipeline.answer import _BREAKDOWN_NAMES
+
+    return _BREAKDOWN_NAMES.get(by, by)
+
+
+def _rating_chart(rating: dict) -> dict | None:
+    """One bar per rating value; the values asked about are highlighted."""
+    counts = rating.get("counts") or {}
+    n = rating.get("n") or 0
+    if not n:
+        return None
+    selected = set(rating.get("selected") or [])
+    rows = [
+        {
+            "label": f"Rating {value}",
+            "value": int(counts[value]),
+            "text": f"{counts[value]:,} · {_share(counts[value], n)}%",
+            "lead": value in selected if selected else counts[value] == max(counts.values()),
+        }
+        for value in sorted(counts)
+    ]
+    note = f"Of {n:,} ratings. Average {rating.get('average')}."
+    if selected:
+        note += " The ratings you asked about are highlighted."
+    return {"kind": "bars", "title": "How people rated it", "note": note, "rows": rows}
+
+
+def _count_breakdown_chart(breakdown: dict) -> dict | None:
+    rows = breakdown.get("rows") or []
+    by = breakdown.get("by") or "group"
+    metric = breakdown.get("metric")
+    average = metric == "average"
+    points = []
+    for row in rows:
+        value = row.get("average") if average else row.get("comments")
+        shown = row.get("enough") and value is not None
+        points.append(
+            {
+                "label": row["label"],
+                "value": value if shown else None,
+                "comments": row["comments"],
+                "enough": bool(row.get("enough")),
+                "text": (f"{value} average" if average else f"{value:,} comments") if shown else "Not enough comments",
+                "lead": row.get("rank") == 1,
+            }
+        )
+    notes = []
+    few = [point["label"] for point in points if not point["enough"]]
+    if few:
+        notes.append(f"Too few comments to show: {', '.join(few)}.")
+    if breakdown.get("cut"):
+        notes.append(f"{len(breakdown['cut']):,} more groups are not shown.")
+    title = f"Average rating, by {_noun(by)}" if average else f"Comments, by {_noun(by)}"
+    columns = ["Comments", "Share"] + (["Average rating"] if average else []) + ["Leading theme"]
+    table_rows = []
+    for row in rows:
+        values = [f"{row['comments']:,}", f"{row['share']}%"]
+        if average:
+            values.append(str(row["average"]) if row.get("average") is not None else "—")
+        values.append(row.get("lead") or "—")
+        table_rows.append({"label": row["label"], "values": values})
+    kind = "line" if by == "year" else "bars"
+    counted = [point["value"] for point in points if point["value"] is not None]
+    scale = 5 if average else max(counted or [1])
+    chart = {"kind": kind, "title": title, "note": " ".join(notes), "unit": "average" if average else "comments",
+             "max": max(scale, 5) if average else scale, "rows": points if kind == "line" else [
+        point for point in points if point["value"] is not None
+    ], "table": {"columns": columns, "rows": table_rows}}
+    return chart
+
+
 def _breakdown_chart(breakdown: dict) -> dict | None:
     """A bar per group (college, level, campus) or a line by year, plus the counts table.
     Every figure is a Breakdown line in the packet."""
     rows = breakdown.get("rows") or []
     if not rows:
         return None
+    if breakdown.get("metric") in {"comments", "average"}:
+        return _count_breakdown_chart(breakdown)
     by = breakdown.get("by") or "group"
     points = []
     for row in rows:
@@ -665,7 +788,7 @@ def _breakdown_chart(breakdown: dict) -> dict | None:
         table_rows.append({"label": row["label"], "values": values})
     return {
         "kind": kind,
-        "title": f"Share of students saying yes, by {by}",
+        "title": f"Share of students saying yes, by {_noun(by)}",
         "note": " ".join(notes),
         "rows": points,
         "table": {

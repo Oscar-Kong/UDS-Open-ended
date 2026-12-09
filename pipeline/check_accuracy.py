@@ -727,6 +727,7 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("profiles", _profiles_check(records)))
     outcomes.append(("uploads", _uploads_check()))
     outcomes.append(("column-mapping", _mapping_check()))
+    outcomes.append(("question-types", _question_types_check(records)))
     outcomes.append(("brevity-range", _brevity_range(records)))
     outcomes.append(("history-source", _history_source()))
     outcomes.append(("model-used", _model_used()))
@@ -1121,6 +1122,86 @@ def _mapping_check() -> list[str]:
                 pass
         finally:
             profiles.activate(profiles.load(profiles.DEFAULT_ID))
+    return problems
+
+
+def _hard_failures(scored: dict) -> list[str]:
+    return [f"{check['label']}: {check['detail']}" for check in scored["checks"] if not check["ok"] and not check.get("warn")]
+
+
+def _question_types_check(records) -> list[str]:
+    """Yes/no, open, and rating surveys each answer their own way; counts match a recount."""
+    import tempfile
+
+    from pipeline import profiles
+    from pipeline.chat import reply
+    from pipeline.hard_filter import classify
+    from tests import synthetic
+
+    problems = []
+    uds = answer(records, "How many say yes, and how many say no?")
+    if uds.get("mode") != "stance" or "isn't a yes/no" in uds.get("headline", ""):
+        problems.append("the UDS stance question no longer answers with stance counts")
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            profile, advising, _ = _synthetic_survey("advising", "yes_no_explain", Path(folder))
+            profiles.activate(profile)
+            out = reply(advising, "How many say yes, and how many say no?", {})
+            dash = out.get("dashboard") or {}
+            if dash.get("kind") != "donut":
+                problems.append(f"Advising stance chart is {dash.get('kind')}, not a donut")
+            recount = {"yes": 0, "no": 0}
+            for row in synthetic.advising_rows():
+                stance = classify(row["Response"])["stance"]
+                if stance in recount:
+                    recount[stance] += 1
+            got = {row["label"].lower(): row["value"] for row in dash.get("rows") or []}
+            if (got.get("yes"), got.get("no")) != (recount["yes"], recount["no"]):
+                problems.append(f"Advising donut yes/no {got.get('yes')}/{got.get('no')}, recount {recount}")
+            if not any(block["agent"] == "Stance" for block in out.get("findings") or []):
+                problems.append("Advising stance answer has no Stance findings")
+            problems += [f"Advising stance: {item}" for item in _hard_failures(out["accuracy"])]
+
+            profile, housing, _ = _synthetic_survey("housing", "open", Path(folder))
+            profiles.activate(profile)
+            out = reply(housing, "How many say yes, and how many say no?", {})
+            if not out["text"].startswith("This survey question isn't a yes/no question, so"):
+                problems.append(f"Housing yes/no question did not refuse plainly: {out['text'][:90]!r}")
+            if out.get("dashboard") or any(block["agent"] == "Stance" for block in out.get("findings") or []):
+                problems.append("Housing yes/no refusal still shows stance counts")
+            if any(record.stance for record in housing):
+                problems.append("Housing records carry stances")
+            problems += [f"Housing refusal: {item}" for item in _hard_failures(out["accuracy"])]
+
+            profile, dining, _ = _synthetic_survey("dining", "rating_explain", Path(folder))
+            profiles.activate(profile)
+            ratings = synthetic.DINING_RATINGS
+            mean = round(sum(ratings) / len(ratings), 1)
+            out = reply(dining, "What is the average rating?", {})
+            if f"{mean} out of 5" not in out["text"] or f"{len(ratings)} ratings" not in out["text"]:
+                problems.append(f"average rating answer {out['text'][:90]!r}, expected {mean} from {len(ratings)} ratings")
+            problems += [f"average rating: {item}" for item in _hard_failures(out["accuracy"])]
+            out = reply(dining, "How many gave 4 or 5?", {})
+            high = sum(1 for value in ratings if value in (4, 5))
+            if not out["text"].startswith(f"{high} of {len(ratings)} ratings are 4 or 5"):
+                problems.append(f"4-or-5 answer {out['text'][:80]!r}, expected {high} of {len(ratings)}")
+            problems += [f"4 or 5: {item}" for item in _hard_failures(out["accuracy"])]
+            out = reply(dining, "What do low raters say?", {})
+            low_ids = {record.id for record in dining if record.rating in (1.0, 2.0)}
+            low = sum(1 for value in ratings if value in (1, 2))
+            if not out["quotes"] or any(quote["id"] not in low_ids for quote in out["quotes"]):
+                problems.append("low-rater quotes are not all from ratings of 1 or 2")
+            if f"are {low} of {len(ratings)} ratings" not in out["text"]:
+                problems.append(f"low-rater answer {out['text'][:80]!r}, expected {low} of {len(ratings)}")
+            problems += [f"low raters: {item}" for item in _hard_failures(out["accuracy"])]
+            out = reply(dining, "How many say yes?", {})
+            if "isn't a yes/no question" not in out["text"]:
+                problems.append("a rating survey counted yes and no")
+        finally:
+            profiles.activate(profiles.load(profiles.DEFAULT_ID))
+    again = answer(records, "How many say yes, and how many say no?")
+    if again.get("summary") != uds.get("summary"):
+        problems.append("the UDS stance answer changed after switching survey types")
     return problems
 
 
@@ -1593,6 +1674,8 @@ def _spelled_retry(records) -> list[str]:
 
 
 REFUSAL = (
+    "can't count",
+    "cannot count",
     "can't answer",
     "cannot answer",
     "can't give",
@@ -1767,18 +1850,20 @@ def _breakdown_problems(result: dict, case: dict) -> list[str]:
         problems.append(f"{len(rows)} rows, more than {BREAKDOWN_MAX_ROWS}")
     if by == "campus" and any(row["label"] == "Not recorded" for row in rows):
         problems.append("campus breakdown lists Not recorded as a campus")
+    floor = breakdown.get("min_comments") or BREAKDOWN_MIN_COMMENTS
+    metric = breakdown.get("metric") or "yes_share"
     for row in rows:
-        if row["comments"] < BREAKDOWN_MIN_COMMENTS:
-            if row["rank"] is not None or row["yes_share"] is not None or row["status"] != "not enough comments":
+        if row["comments"] < floor:
+            if row["rank"] is not None or row.get(metric) is not None or row["status"] != "not enough comments":
                 problems.append(f"{row['label']} has {row['comments']} comments but is ranked")
-        elif row["rank"] is None:
+        elif row["rank"] is None and row.get(metric) is not None:
             problems.append(f"{row['label']} has {row['comments']} comments but no rank")
     ranks = sorted(row["rank"] for row in rows if row["rank"] is not None)
     if ranks != list(range(1, len(ranks) + 1)):
         problems.append(f"ranks are {ranks}, expected 1 to {len(ranks)}")
     by_rank = sorted((row for row in rows if row["rank"] is not None), key=lambda row: row["rank"])
-    if any(a["yes_share"] < b["yes_share"] for a, b in zip(by_rank, by_rank[1:])):
-        problems.append("ranks do not follow the yes share")
+    if any(a[metric] < b[metric] for a, b in zip(by_rank, by_rank[1:])):
+        problems.append(f"ranks do not follow the {metric.replace('_', ' ')}")
     if by == "year" and [row["key"] for row in rows] != sorted(row["key"] for row in rows):
         problems.append("years are not in order")
     return problems
@@ -1969,7 +2054,10 @@ def breakdown_summary_problems(text: str, result: dict) -> list[str]:
     rows = breakdown.get("rows") or []
     known = {row["label"] for row in rows} | set(breakdown.get("cut") or [])
     ranked = [row for row in rows if row.get("rank")]
-    shares = {row["label"]: row["yes_share"] for row in ranked}
+    metric = breakdown.get("metric") or "yes_share"
+    shown = {"yes_share": "yes figure", "comments": "comment count", "average": "average rating"}[metric]
+    unit = "%" if metric == "yes_share" else ""
+    shares = {row["label"]: row[metric] for row in ranked}
     names = _group_names(by, breakdown)
     problems = []
     for sentence in split_sentences(text):
@@ -1990,19 +2078,19 @@ def breakdown_summary_problems(text: str, result: dict) -> list[str]:
                     continue
                 if shares.get(said) != target:
                     actual = ", ".join(label for label, share in shares.items() if share == target)
-                    problems.append(f"the summary says {said} is the {name}, but the {name} yes figure is {actual} ({target}%)")
-        if by == "year":
+                    problems.append(f"the summary says {said} is the {name}, but the {name} {shown} is {actual} ({target}{unit})")
+        if by == "year" and metric == "yes_share":
             for value, year in re.findall(r"(\d+)%\s+in\s+(20\d{2})", sentence):
                 if year in shares and shares[year] != int(value):
                     problems.append(f"the summary gives {value}% for {year}, but the Breakdown block has {shares[year]}%")
     if by == "year" and len(ranked) >= 2:
         ordered = sorted(ranked, key=lambda row: row["key"])
-        first, last = ordered[0]["yes_share"], ordered[-1]["yes_share"]
+        first, last = ordered[0][metric], ordered[-1][metric]
         lowered = text.lower()
         if re.search(_ROSE, lowered) and last <= first:
-            problems.append(f"the summary says the yes figure rose, but it went from {first}% to {last}%")
+            problems.append(f"the summary says the {shown} rose, but it went from {first}{unit} to {last}{unit}")
         if re.search(_FELL, lowered) and last >= first:
-            problems.append(f"the summary says the yes figure fell, but it went from {first}% to {last}%")
+            problems.append(f"the summary says the {shown} fell, but it went from {first}{unit} to {last}{unit}")
     return problems
 
 
@@ -2516,7 +2604,8 @@ def claim_problems(text: str, result: dict) -> list[str]:
                         )
         if result.get("mode") == "breakdown" and breakdown.get("by") != "year":
             names = _group_names(breakdown.get("by"), breakdown)
-            shares = {row["label"]: row["yes_share"] for row in breakdown.get("rows") or [] if row.get("rank")}
+            metric = breakdown.get("metric") or "yes_share"
+            shares = {row["label"]: row[metric] for row in breakdown.get("rows") or [] if row.get("rank")}
             mentions = []
             for _, label in _mentions_in(folded, names):
                 if label in shares and label not in mentions:
@@ -2527,7 +2616,7 @@ def claim_problems(text: str, result: dict) -> list[str]:
                 left, right = shares[mentions[0]], shares[mentions[1]]
                 if left != right and bool(more) != (left > right):
                     problems.append(
-                        f"the summary says {mentions[0]} is {'higher' if more else 'lower'} than {mentions[1]}, but the yes figures are {left}% and {right}%"
+                        f"the summary says {mentions[0]} is {'higher' if more else 'lower'} than {mentions[1]}, but the {'yes figures' if metric == 'yes_share' else metric.replace('_', ' ')} are {left}{'%' if metric == 'yes_share' else ''} and {right}{'%' if metric == 'yes_share' else ''}"
                     )
     return problems
 

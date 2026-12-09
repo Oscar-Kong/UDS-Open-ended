@@ -134,6 +134,11 @@ def answer(
     # "By college / each year / per level / across campuses" is a breakdown. It is
     # read from the question text in both paths, so a plan cannot turn it back into
     # a "needs two groups" refusal. Real refusals still come first.
+    qtype = PROFILE.get("question_type", "yes_no_explain")
+    special = _question_type_answer(records, text, parsed, spec, qtype)
+    if special is not None:
+        return _finish(special, text, parsed, plan)
+
     by = _breakdown_by(parsed["normalized"])
     plan_refusal = (plan or {}).get("refuse")
     if (
@@ -142,6 +147,8 @@ def answer(
         and unmeasured(parsed["normalized"]) is None
         and plan_refusal in (None, "needs_two_groups")
     ):
+        if qtype != "yes_no_explain":
+            return _finish(_count_breakdown(records, by, spec, text, qtype), text, parsed, plan)
         payload = _breakdown(records, by, spec, text)
         if parsed.get("read_as"):
             payload["read_as"] = parsed["read_as"]
@@ -160,6 +167,9 @@ def answer(
     slices = [_summarize(_apply(records, group), group["label"]) for group in groups]
     if plan is None:
         mode = _mode(text, parsed, spec, slices)
+        if mode == "stance" and qtype != "yes_no_explain":
+            # "How many" on a survey with no yes/no item is a count of comments, not stances.
+            mode = "themes"
         focus = _focus_themes(parsed["normalized"])
         residual = parsed["residual"]
     else:
@@ -244,6 +254,9 @@ def answer(
                 f"that mention {topic}. Do not give an average, amount, or rate that is not in the findings."
             )
 
+    if not COMPILED and mode == "themes" and not mentions and not missing and not refusal_line:
+        # No approved themes yet: answer the scope (and stance on a yes/no survey) only.
+        return _finish(_no_themes(slices[0], spec, groups, qtype, mode, text), text, parsed, plan)
     payload = _compose(text, mode, slices, focus, residual)
     if mode == "compare":
         # A comparison about reasons is a table of reasons; otherwise two yes/no donuts.
@@ -286,6 +299,19 @@ def answer(
     return payload
 
 
+def _finish(payload: dict, text: str, parsed: dict, plan: dict | None) -> dict:
+    """The fields every answer carries, then the counted summary."""
+    if parsed.get("read_as"):
+        payload["read_as"] = parsed["read_as"]
+    if plan is not None:
+        payload["plan"] = {"source": "llm", **plan}
+    payload["method"] = METHOD
+    payload["survey_question"] = survey_question()
+    payload["followups"] = [item for item in FOLLOWUPS if item.lower() != text.lower()][:3]
+    payload["summary"] = payload.get("summary") or fallback_summary(payload)
+    return payload
+
+
 def fallback_summary(payload: dict) -> str:
     """The no-key / LLM-failed summary: 3-4 plain sentences from counted figures only.
 
@@ -314,7 +340,7 @@ def fallback_summary(payload: dict) -> str:
         if not breakdown.get("lead_differs"):
             extras.append(lead)
         sentences = _split(headline) + [item for item in extras if item]
-        noun = {"college": "college", "level": "level", "campus": "campus", "year": "year"}.get(breakdown.get("by"), "group")
+        noun = _BREAKDOWN_NAMES.get(breakdown.get("by"), "group")
         sentences.append(f"The chart shows how students answered in each {noun}.")
     elif payload.get("mode") == "compare" and len(slices) >= 2:
         sentences = _compare_fallback(headline, slices[0], slices[1])
@@ -667,6 +693,7 @@ _BREAKDOWN_NOUNS = {
     "level": ("level", "levels"),
     "campus": ("campus", "campuses"),
 }
+_BASE_NOUNS = {key: tuple(value) for key, value in _BREAKDOWN_NOUNS.items()}
 _BREAKDOWN_TRIGGERS = {"each", "every", "all", "per", "by", "across"}
 _BREAKDOWN_FILLERS = {
     "the", "of", "their", "student", "students", "graduating", "grad", "school", "single",
@@ -1279,7 +1306,7 @@ def _breakdown(records: list[Record], by: str, spec: dict, text: str = "") -> di
         label = _breakdown_label(key, by)
         piece = _summarize(chosen, label)
         comments = piece["kept"]
-        enough = comments >= BREAKDOWN_MIN_COMMENTS
+        enough = comments >= _min_comments()
         yes_share, clear = _yes_share(piece)
         lead = _lead(piece) if enough else None
         stance = piece["stance"]
@@ -1345,7 +1372,7 @@ def _breakdown(records: list[Record], by: str, spec: dict, text: str = "") -> di
         "by": by,
         "label": _cap(noun),
         "rows": shown,
-        "min_comments": BREAKDOWN_MIN_COMMENTS,
+        "min_comments": _min_comments(),
         "max_rows": None if by == "year" else BREAKDOWN_MAX_ROWS,
         "ranked": len(ranked_shown),
         "few": len(few),
@@ -1841,6 +1868,394 @@ def _pct(part: int, whole: int) -> int:
     return round(100 * part / whole)
 
 
+# Question types (step 5d). The advantage survey is yes/no + explain, and none of
+# this changes its answers: these branches run only for an open question, a rating
+# + explain survey, or a survey whose themes are not approved yet.
+
+_YES_NO_ASK = re.compile(
+    r"\b(?:say|said|says|answer\w*|choose|chose|pick\w*)\s+(?:yes|no)\b|\byes\b.{0,24}\bno\b|\byes or no\b|\bopening position\b"
+)
+_RATING_WORD = r"(?:ratings?|rated|rate|scores?|stars?)"
+_AVERAGE_ASK = re.compile(rf"\b(?:average|mean|typical|overall)\b.{{0,30}}\b{_RATING_WORD}\b|\b{_RATING_WORD}\b.{{0,30}}\b(?:average|mean)\b")
+_GAVE_ASK = re.compile(
+    rf"\b(?:gave|give|gives|rated|rate|rating of|ratings of|scored|chose|picked)\s+(?:it\s+)?(?:an?\s+)?([0-9]+)"
+    rf"(?:\s*(?:or|and|to|through)\s*(?:an?\s+)?([0-9]+))?(?:\s*(?:or|and)\s+(higher|above|more|lower|below|less))?"
+    rf"|\b([0-9]+)\s*(?:or|and)\s*([0-9]+)\s+{_RATING_WORD}"
+)
+_LOW_ASK = re.compile(rf"\blow(?:est)?\s+(?:raters?|{_RATING_WORD})|\b(?:rated|rate)\s+(?:it\s+)?(?:low|poorly|badly)\b|\bunhappy\b|\bdissatisfied\b")
+_HIGH_ASK = re.compile(rf"\bhigh(?:est)?\s+(?:raters?|{_RATING_WORD})|\b(?:rated|rate)\s+(?:it\s+)?(?:high|highly|well)\b|\bsatisfied\b")
+_SPREAD_ASK = re.compile(rf"\bhow\s+(?:did|do)\s+(?:people|students|they|respondents)\s+rate\b|\b{_RATING_WORD}\s+(?:spread|distribution|breakdown)\b|\bdistribution\b")
+LOW_RATINGS = (1, 2)
+HIGH_RATINGS = (4, 5)
+
+
+def asks_yes_no(normalized: str) -> bool:
+    return _YES_NO_ASK.search(normalized) is not None
+
+
+def _question_type_answer(records, text: str, parsed: dict, spec: dict, qtype: str) -> dict | None:
+    """Answers that depend on the profile's question type, or None for the usual path."""
+    normalized = parsed["normalized"]
+    if qtype != "yes_no_explain" and asks_yes_no(normalized):
+        return _not_yes_no(records, spec)
+    if qtype == "rating_explain" and _breakdown_by(normalized) is None and not _outside_years(text):
+        return _rating_answer(records, text, normalized, spec)
+    return None
+
+
+def _all_group(spec: dict) -> dict:
+    return {
+        "college": spec["colleges"][0] if spec["colleges"] else "",
+        "level": spec["levels"][0] if spec["levels"] else "",
+        "campus": spec["campus"],
+        "year_from": spec["year_from"],
+        "year_to": spec["year_to"],
+        "label": _slice_label(
+            spec["colleges"][0] if spec["colleges"] else "",
+            spec["levels"][0] if spec["levels"] else "",
+            spec["campus"],
+            spec["year_from"],
+            spec["year_to"],
+        ),
+    }
+
+
+def _not_yes_no(records, spec: dict) -> dict:
+    group = _all_group(spec)
+    piece = _summarize(_apply(records, group), group["label"])
+    kind = "an open question" if PROFILE.get("question_type") == "open" else "a rating question"
+    headline = f"This survey question isn't a yes/no question, so I can't count yes and no answers. It is {kind}."
+    return {
+        "mode": "unsupported",
+        "support": "insufficient",
+        "headline": headline,
+        "summary": headline,
+        "refusal": "This survey question isn't a yes/no question, so I can't count yes and no answers.",
+        "paragraphs": [],
+        "slices": [_public_slice(piece, [], None)],
+        "review_questions": [],
+        "scope": _scope(spec, [group]),
+        "note": "The survey item is not a yes/no question. There are no yes or no counts.",
+    }
+
+
+def _rating_of(record: Record) -> int | None:
+    if record.rating is None:
+        return None
+    return int(round(record.rating))
+
+
+def rating_counts(records) -> dict:
+    """Ratings counted in code: how many rows have a rating, each value's count, and the mean."""
+    values = [record.rating for record in records if record.rating is not None]
+    counts: dict[int, int] = {}
+    for value in values:
+        counts[int(round(value))] = counts.get(int(round(value)), 0) + 1
+    scale = sorted(counts) or [1]
+    average = round(sum(values) / len(values), 1) if values else None
+    return {"n": len(values), "counts": counts, "average": average, "low": min(scale), "high": max(scale)}
+
+
+def _rating_wanted(normalized: str, counted: dict) -> tuple[str, tuple[int, ...]] | None:
+    """Which ratings a question asks about: ("avg", ()), ("gave", values), ("low"/"high", values), ("spread", ())."""
+    top = max(counted["high"], 5)
+    gave = _GAVE_ASK.search(normalized)
+    if gave:
+        first = int(gave.group(1) or gave.group(4))
+        second = gave.group(2) or gave.group(5)
+        tail = gave.group(3) or ""
+        if tail in {"higher", "above", "more"}:
+            return "gave", tuple(range(first, top + 1))
+        if tail in {"lower", "below", "less"}:
+            return "gave", tuple(range(1, first + 1))
+        if second:
+            low, high = sorted((first, int(second)))
+            joined = re.search(r"\bto\b|\bthrough\b", gave.group(0)) is not None
+            return "gave", tuple(range(low, high + 1)) if joined else (low, high)
+        return "gave", (first,)
+    if _AVERAGE_ASK.search(normalized):
+        return "avg", ()
+    if _LOW_ASK.search(normalized):
+        return "low", LOW_RATINGS
+    if _HIGH_ASK.search(normalized):
+        return "high", HIGH_RATINGS
+    if _SPREAD_ASK.search(normalized):
+        return "spread", ()
+    return None
+
+
+def _or_list(values: tuple[int, ...]) -> str:
+    words = [str(value) for value in values]
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " or " + words[-1]
+
+
+def _rating_answer(records, text: str, normalized: str, spec: dict) -> dict | None:
+    group = _all_group(spec)
+    chosen = _apply(records, group)
+    counted = rating_counts(chosen)
+    wanted = _rating_wanted(normalized, counted)
+    if wanted is None:
+        return None
+    kind, values = wanted
+    piece = _summarize(chosen, group["label"])
+    n = counted["n"]
+    rating = {**counted, "kind": kind, "selected": list(values), "matched": None}
+    quotes: list[Record] = []
+    if not n:
+        headline = f"{CANT} no response in this slice has a rating."
+        support = "insufficient"
+    elif kind == "avg":
+        headline = f"The average rating is {counted['average']} out of {max(counted['high'], 5)}, from {n:,} ratings."
+        support = "enough"
+        quotes = _quotes(chosen, [], [], None, text)
+    elif kind == "spread":
+        common = max(counted["counts"], key=lambda value: (counted["counts"][value], value))
+        headline = (
+            f"The most common rating is {common} ({counted['counts'][common]:,} of {n:,} ratings), "
+            f"and the average is {counted['average']}."
+        )
+        support = "enough"
+        quotes = _quotes(chosen, [], [], None, text)
+    else:
+        matched = [record for record in chosen if _rating_of(record) in values]
+        rating["matched"] = len(matched)
+        share = _pct(len(matched), n)
+        listed = _or_list(values)
+        if kind == "gave":
+            headline = f"{len(matched):,} of {n:,} ratings are {listed} ({share}%)."
+        else:
+            who = "Low raters" if kind == "low" else "High raters"
+            headline = f"{who}, who gave {listed}, are {len(matched):,} of {n:,} ratings ({share}%)."
+        support = "enough" if matched else "insufficient"
+        if kind in {"low", "high"} and matched:
+            piece = _summarize(matched, f"Rated {listed}")
+            quotes = _quotes(matched, [], [], None, text)
+            headline += " Their comments are quoted below."
+        elif not matched:
+            headline = f"No one in this slice gave a rating of {listed}."
+    slice_records = piece["records"]
+    payload = {
+        "mode": "rating",
+        "support": support,
+        "headline": headline,
+        "paragraphs": [],
+        "slices": [_public_slice(piece, quotes, None)],
+        "rating": rating,
+        "review_questions": [],
+        "scope": _scope(spec, [group]),
+    }
+    if support == "insufficient":
+        payload["refusal"] = headline
+        payload["summary"] = headline
+    else:
+        tail = (
+            "The quotations below are what these raters wrote."
+            if kind in {"low", "high"}
+            else "The chart shows how many people gave each rating."
+        )
+        extra = f"The ratings are counted in code from the {_rating_column()} column."
+        payload["summary"] = " ".join([headline, extra, tail] if len(slice_records) else [headline, extra])
+    return payload
+
+
+def _rating_column() -> str:
+    names = (PROFILE.get("columns") or {}).get("rating") or ["rating"]
+    return str(names[0]).title()
+
+
+def _no_themes(piece: dict, spec: dict, groups: list[dict], qtype: str, mode: str, text: str) -> dict:
+    """Before any theme is approved: what the comments cover, and stance on a yes/no survey."""
+    records = piece["records"]
+    explained = piece["buckets"]["pass"]
+    lead = "Themes aren't set up for this survey yet, so I can't rank what people say."
+    scope_line = f"The file has {piece['n']:,} comments; the side panel shows how many give a reason."
+    sentences = [lead, scope_line]
+    stance_mode = qtype == "yes_no_explain"
+    if stance_mode:
+        yes, clear = _yes_share(piece)
+        if clear:
+            sentences.append(f"Where the opening answer is clear, {yes}% said yes.")
+    sentences.append("Approve themes in the Library to count them.")
+    quotes = _quotes(records, [], [], None, text) if explained else []
+    payload = {
+        "mode": "stance" if stance_mode else "scope",
+        "support": "enough" if piece["kept"] else "insufficient",
+        "headline": f"{lead} {scope_line}",
+        "summary": " ".join(sentences),
+        "paragraphs": [],
+        "slices": [_public_slice(piece, quotes, None)],
+        "themes_missing": True,
+        "review_questions": [],
+        "scope": _scope(spec, groups[:1]),
+        "note": "No themes are approved for this survey yet. Do not name or rank reasons.",
+    }
+    return payload
+
+
+def _min_comments() -> int:
+    return int(PROFILE.get("breakdown_min_comments") or BREAKDOWN_MIN_COMMENTS)
+
+
+def _count_breakdown(records, by: str, spec: dict, text: str, qtype: str) -> dict:
+    """Breakdown for an open or rating survey: comments per group (and the average rating),
+    plus the leading approved theme. Every figure is counted here."""
+    base_group = {
+        "college": spec["colleges"][0] if by != "college" and len(spec["colleges"]) == 1 else "",
+        "level": spec["levels"][0] if by != "level" and len(spec["levels"]) == 1 else "",
+        "campus": spec["campus"] if by != "campus" else "",
+        "year_from": spec["year_from"],
+        "year_to": spec["year_to"],
+    }
+    base = _apply(records, base_group)
+    parts: dict = {}
+    missing = 0
+    for record in base:
+        key = _breakdown_key(record, by) if by != "level" else (record.level if record.level != "Not recorded" else None)
+        if key is None:
+            if record.bucket != "exclude":
+                missing += 1
+            continue
+        if record.bucket == "exclude":
+            continue
+        parts.setdefault(key, []).append(record)
+    floor = _min_comments()
+    total = sum(len(chosen) for chosen in parts.values())
+    rows = []
+    for key, chosen in parts.items():
+        label = _breakdown_label(key, by) if by != "level" else str(key)
+        piece = _summarize(chosen, label)
+        enough = piece["kept"] >= floor
+        lead = _lead(piece) if enough and COMPILED else None
+        counted = rating_counts(chosen) if qtype == "rating_explain" else None
+        rows.append(
+            {
+                "key": key,
+                "label": label,
+                "comments": piece["kept"],
+                "share": _pct(piece["kept"], total),
+                "average": counted["average"] if counted and enough else None,
+                "ratings": counted["n"] if counted else None,
+                "enough": enough,
+                "lead": lead["label"] if lead else None,
+                "lead_id": lead["id"] if lead else None,
+                "rank": None,
+                "status": "" if enough else "not enough comments",
+            }
+        )
+    metric = "average" if qtype == "rating_explain" else "comments"
+    if by == "year":
+        shown = sorted(rows, key=lambda row: row["key"])
+    else:
+        shown = sorted(rows, key=lambda row: (-(row[metric] or 0) if row["enough"] else 1, -row["comments"], row["label"]))
+    cut = [row["label"] for row in shown[BREAKDOWN_MAX_ROWS:]] if by != "year" else []
+    shown = shown if by == "year" else shown[:BREAKDOWN_MAX_ROWS]
+    ranked = [row for row in shown if row["enough"] and row[metric] is not None]
+    for position, row in enumerate(sorted(ranked, key=lambda row: (-row[metric], row["label"])), start=1):
+        row["rank"] = position
+    noun, plural = _BREAKDOWN_NAMES[by], _BREAKDOWN_PLURALS[by]
+    if not ranked:
+        headline = f"{CANT} no {noun} is recorded for these comments." if not shown else f"{CANT} every {noun} here has too few comments to compare."
+        support = "insufficient"
+    else:
+        support = "enough"
+        if metric == "average":
+            high = max(ranked, key=lambda row: row["average"])
+            low = min(ranked, key=lambda row: row["average"])
+            if by == "year":
+                first, last = ranked[0], ranked[-1]
+                headline = f"The average rating went from {first['average']} in {first['label']} to {last['average']} in {last['label']}."
+            elif high is low or high["average"] == low["average"]:
+                headline = f"Every {noun} here has the same average rating ({high['average']})."
+            else:
+                headline = f"{high['label']} has the highest average rating ({high['average']}), and {low['label']} the lowest ({low['average']})."
+        elif by == "year":
+            first, last = ranked[0], ranked[-1]
+            if first["comments"] == last["comments"]:
+                headline = f"The number of comments stayed the same, at {first['comments']:,} in {first['label']} and {last['label']}."
+            else:
+                verb = "rose" if last["comments"] > first["comments"] else "fell"
+                headline = f"The number of comments {verb} from {first['comments']:,} in {first['label']} to {last['comments']:,} in {last['label']}."
+        else:
+            high = max(ranked, key=lambda row: row["comments"])
+            low = min(ranked, key=lambda row: row["comments"])
+            if high["comments"] == low["comments"]:
+                headline = f"Every {noun} here has the same number of comments ({high['comments']:,})."
+            else:
+                headline = f"{high['label']} has the most comments ({high['comments']:,}), and {low['label']} the fewest ({low['comments']:,})."
+    few = [row for row in shown if not row["enough"]]
+    few_sentence = ""
+    if few and ranked:
+        names = [row["label"] for row in few]
+        few_sentence = (names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]) + " had too few comments to compare."
+    named = [row for row in ranked if row["lead"]]
+    lead_sentence = ""
+    if named:
+        tally: dict[str, int] = {}
+        for row in named:
+            tally[row["lead"]] = tally.get(row["lead"], 0) + 1
+        common = max(tally, key=lambda label: tally[label])
+        lead_sentence = f"{common} is the leading theme in {tally[common]} of {len(ranked)} {plural}."
+    elif ranked and not COMPILED:
+        lead_sentence = "Themes aren't set up for this survey yet, so no theme is ranked."
+    scope = _scope({**spec, "campus": "" if by == "campus" else spec["campus"]}, [base_group]) + f" · by {noun}"
+    overall = _summarize(base, "All respondents")
+    lead = _lead(overall) if COMPILED else None
+    quotes = _quotes(overall["records"], [], [], None if lead is None else lead["id"], text) if support == "enough" else []
+    breakdown = {
+        "by": by,
+        "label": _cap(noun),
+        "metric": metric,
+        "rows": shown,
+        "min_comments": floor,
+        "max_rows": None if by == "year" else BREAKDOWN_MAX_ROWS,
+        "ranked": len(ranked),
+        "few": len(few),
+        "more": len(cut),
+        "cut": cut,
+        "missing": missing if by == "campus" else 0,
+        "caveat": "",
+        "lead_sentence": lead_sentence,
+        "few_sentence": few_sentence,
+        "lead_differs": False,
+    }
+    sentences = [headline] + ([lead_sentence, few_sentence] if support == "enough" else [])
+    if support == "enough":
+        what = "average rating" if metric == "average" else "number of comments"
+        sentences.append(f"The chart shows the {what} in each {noun}.")
+    payload = {
+        "mode": "breakdown",
+        "support": support,
+        "headline": headline,
+        "summary": " ".join(sentence for sentence in sentences if sentence),
+        "paragraphs": [sentence for sentence in (lead_sentence, few_sentence) if sentence],
+        "slices": [_public_slice(overall, quotes, None)],
+        "breakdown": breakdown,
+        "review_questions": [],
+        "scope": scope,
+    }
+    if support == "insufficient":
+        payload["refusal"] = headline
+    return payload
+
+
+def _set_group_nouns(profile: dict) -> None:
+    """A group column's own name ("School") is a breakdown word, and labels use it."""
+    _BREAKDOWN_NOUNS.clear()
+    _BREAKDOWN_NOUNS.update({key: tuple(value) for key, value in _BASE_NOUNS.items()})
+    _BREAKDOWN_NAMES.clear()
+    _BREAKDOWN_NAMES.update({"college": "college", "year": "year", "level": "level", "campus": "campus"})
+    _BREAKDOWN_PLURALS.clear()
+    _BREAKDOWN_PLURALS.update({"college": "colleges", "year": "years", "level": "levels", "campus": "campuses"})
+    for role, column in (profile.get("group_names") or {}).items():
+        if role not in _BASE_NOUNS:
+            continue
+        noun = normalize(str(column)).split()[-1] if normalize(str(column)) else role
+        plural = noun + ("es" if noun.endswith(("s", "sh", "ch", "x")) else "s")
+        _BREAKDOWN_NOUNS[role] = tuple(_BASE_NOUNS[role]) + (noun, plural)
+        _BREAKDOWN_NAMES[role] = noun
+        _BREAKDOWN_PLURALS[role] = plural
+
+
 def _apply_profile(profile: dict) -> None:
     """Rebuild every survey-specific table from a newly activated profile."""
     global PROFILE, THEMES, COMPILED, REVIEW, COLLEGES, CAMPUSES, _SHORT, YEAR_FIRST, YEAR_LAST, _YEAR
@@ -1864,6 +2279,7 @@ def _apply_profile(profile: dict) -> None:
     FOLLOWUPS = list(profile.get("followups") or [])
     CAMPUS_CAVEAT = (profile.get("campus_caveat") or {}).get("text") or ""
     THEME_PHRASES = {theme["id"]: theme["phrase"] for theme in profile["themes"] if theme.get("phrase")}
+    _set_group_nouns(profile)
     TYPO_TARGETS = _typo_targets()
     _CAMPUS_NAMES = {label.split(",")[0] for label, _ in CAMPUSES}
     _THEME_HITS.clear()

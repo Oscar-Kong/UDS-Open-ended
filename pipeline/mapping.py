@@ -239,6 +239,7 @@ def build_profile(
         "levels": {"names": [], "values": group_values.get("level", []), "law_level": False, "planner_words": {}},
         "themes": [],
         "themes_approved": False,
+        "breakdown_min_comments": 5,
         "short_reason_words": [],
         "question_words": sorted(set(base.get("question_words") or []) - {"advantage", "advantages", "northeastern", "neu", "peer", "peers"}),
         "stop_words": _stop_words(survey_question),

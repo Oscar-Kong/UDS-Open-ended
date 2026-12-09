@@ -710,12 +710,16 @@ function dashboardLine(dashboard) {
   const plotH = height - top - bottom;
   const step = rows.length > 1 ? plotW / (rows.length - 1) : 0;
   const x = (index) => left + (rows.length > 1 ? index * step : plotW / 2);
-  const y = (value) => top + plotH - (value / 100) * plotH;
+  // A yes-share line runs 0-100%; a count or rating line (other surveys) gives its own scale.
+  const unit = dashboard.unit || "%";
+  const top_ = dashboard.max || 100;
+  const fmt = (value) => (unit === "%" ? `${value}%` : String(value));
+  const y = (value) => top + plotH - (value / top_) * plotH;
   const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, class: "line-chart", role: "img", "aria-hidden": "true" });
-  [0, 50, 100].forEach((value) => {
+  [0, top_ / 2, top_].forEach((value) => {
     svg.append(svgEl("line", { x1: left, x2: width - right, y1: y(value), y2: y(value), stroke: "#C9C9C9", "stroke-width": 1 }));
     const tick = svgEl("text", { x: left - 6, y: y(value) + 4, "text-anchor": "end", class: "line-axis" });
-    tick.textContent = `${value}%`;
+    tick.textContent = fmt(Math.round(value * 10) / 10);
     svg.append(tick);
   });
   // Lines join consecutive counted years only, so a missing year shows as a gap.
@@ -745,9 +749,9 @@ function dashboardLine(dashboard) {
     }
     svg.append(svgEl("circle", { cx: x(index), cy: y(row.value), r: 4.5, fill: STANCE_COLORS.Yes, stroke: "#FFFFFF", "stroke-width": 1.5 }));
     const label = svgEl("text", { x: x(index), y: y(row.value) - 10, "text-anchor": "middle", class: "line-value" });
-    label.textContent = `${row.value}%`;
+    label.textContent = fmt(row.value);
     svg.append(label);
-    said.push(`${row.label} ${row.value} percent`);
+    said.push(`${row.label} ${unit === "%" ? `${row.value} percent` : row.text || row.value}`);
   });
   const wrap = el("div", "line-wrap");
   wrap.append(svg);
@@ -755,7 +759,8 @@ function dashboardLine(dashboard) {
   if (counted.length) {
     const first = counted[0];
     const last = counted[counted.length - 1];
-    wrap.append(el("p", "line-ends", `${first.label}: ${first.value}% said yes · ${last.label}: ${last.value}% said yes`));
+    const end = (row) => (unit === "%" ? `${row.value}% said yes` : row.text || String(row.value));
+    wrap.append(el("p", "line-ends", `${first.label}: ${end(first)} · ${last.label}: ${end(last)}`));
   }
   wrap.append(el("p", "sr", `${dashboard.title}. ${said.join("; ")}.`));
   return wrap;
