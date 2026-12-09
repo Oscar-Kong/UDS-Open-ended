@@ -11,3 +11,5 @@ data/evals.json
 data/models.json
 data/dataset.json
 data/embeddings/
+# Everything under data/ stays on this machine: uploads, profiles, chats, keys.
+data/

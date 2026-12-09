@@ -725,6 +725,7 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("history-edit", _history_edit()))
     outcomes.append(("topic-stop-list", _topic_stop_list()))
     outcomes.append(("profiles", _profiles_check(records)))
+    outcomes.append(("uploads", _uploads_check()))
     outcomes.append(("brevity-range", _brevity_range(records)))
     outcomes.append(("history-source", _history_source()))
     outcomes.append(("model-used", _model_used()))
@@ -946,6 +947,83 @@ def _brevity_range(records) -> list[str]:
         got = bool(brevity_problems(text, packet))
         if got != noted:
             problems.append(f"{text[:40]!r}: brevity note is {got}, expected {noted}")
+    return problems
+
+
+def _uploads_check() -> list[str]:
+    """CSV and XLSX of the same made-up survey read the same; odd encodings keep names;
+    bad files give plain errors; data/uploads/ is git-ignored."""
+    import subprocess
+    import tempfile
+
+    from pipeline import uploads
+    from tests import synthetic
+
+    problems = []
+    rows = synthetic.housing_rows()
+    columns = synthetic.HOUSING_COLUMNS
+    from_csv = uploads.read_table("housing.csv", synthetic.to_csv(rows, columns))
+    from_xlsx = uploads.read_table("housing.xlsx", synthetic.to_xlsx(rows, columns))
+    if len(from_csv[1]) != len(from_xlsx[1]):
+        problems.append(f"CSV has {len(from_csv[1])} rows, XLSX has {len(from_xlsx[1])}")
+    for index, (a, b) in enumerate(zip(from_csv[1], from_xlsx[1])):
+        diff = {k: (a.get(k), b.get(k)) for k in set(a) | set(b) if (a.get(k) or "") != (b.get(k) or "")}
+        if diff:
+            problems.append(f"row {index}: CSV and XLSX differ {diff}")
+            break
+    ranked = uploads.text_columns(*from_csv)
+    if not ranked or ranked[0] != "Comment":
+        problems.append(f"comment column guess is {ranked[:1]}, not Comment")
+    first = from_xlsx[1][0]
+    if not re.fullmatch(r"20\d\d", first.get("SurveyYear", "")):
+        problems.append(f"XLSX year read as {first.get('SurveyYear')!r}")
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d", first.get("Submitted", "")):
+        problems.append(f"XLSX date read as {first.get('Submitted')!r}")
+    bad = synthetic.bad_inputs()
+    for key in ("bom", "latin1"):
+        name, data = bad[key]
+        try:
+            _, table = uploads.read_table(name, data)
+        except uploads.UploadError as exc:
+            problems.append(f"{key} file refused: {exc}")
+            continue
+        text = " ".join(" ".join(row.values()) for row in table) + " ".join(table[0].keys())
+        for person in ("José Núñez", "Zoë Müller"):
+            if person not in text:
+                problems.append(f"{key} file lost the name {person}")
+    expected = {"empty": "is empty", "no_text": "no column of written comments", "wrong_extension": "Upload a CSV"}
+    for key, phrase in expected.items():
+        name, data = bad[key]
+        try:
+            uploads.read_table(name, data)
+            problems.append(f"{key} file was accepted")
+        except uploads.UploadError as exc:
+            if phrase not in str(exc) or "Traceback" in str(exc):
+                problems.append(f"{key} error is unclear: {exc}")
+    saved_limit = uploads.MAX_BYTES
+    uploads.MAX_BYTES = 1000
+    try:
+        uploads.read_table("housing.csv", synthetic.to_csv(rows, columns))
+        problems.append("an over-limit file was accepted")
+    except uploads.UploadError as exc:
+        if "larger than the 1,000 bytes limit" not in str(exc):
+            problems.append(f"over-limit error is unclear: {exc}")
+    finally:
+        uploads.MAX_BYTES = saved_limit
+    with tempfile.TemporaryDirectory() as folder:
+        saved = uploads.save("housing.xlsx", synthetic.to_xlsx(rows, columns), Path(folder))
+        meta, _, again = uploads.open_upload(saved["id"], Path(folder))
+        if meta["rows"] != 60 or len(again) != 60:
+            problems.append(f"saved upload has {meta['rows']} rows, reopened {len(again)}")
+    try:
+        uploads.open_upload("../../etc")
+        problems.append("an unsafe upload id was accepted")
+    except uploads.UploadError:
+        pass
+    probe = ROOT / "data" / "uploads" / "abc123abc123" / "original.csv"
+    ignored = subprocess.run(["git", "check-ignore", "-q", str(probe)], cwd=ROOT).returncode
+    if ignored != 0:
+        problems.append("data/uploads/ is not git-ignored")
     return problems
 
 

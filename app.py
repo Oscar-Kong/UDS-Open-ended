@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from pipeline import embeddings, profiles
+from pipeline import embeddings, profiles, uploads
 from pipeline.chat import chat_title, reply
 from pipeline.corpus import DATA_PATH, load, load_reader, survey_question
 from pipeline.datasets import UPLOAD_ID, Datasets
@@ -609,14 +609,18 @@ class Handler(BaseHTTPRequestHandler):
         self._file(path)
 
     def do_POST(self) -> None:  # noqa: N802
-        path = urlparse(self.path).path
+        parsed_url = urlparse(self.path)
+        path = parsed_url.path
         length = int(self.headers.get("Content-Length", "0") or 0)
+        if path == "/api/upload":
+            self._upload(length, parse_qs(parsed_url.query))
+            return
         if length > 20_000_000:
             self._json({"error": "That file is too large."}, 400)
             return
         try:
             body = json.loads(self.rfile.read(length) or b"{}")
-        except json.JSONDecodeError:
+        except ValueError:
             self._json({"error": "Send JSON."}, 400)
             return
         if path == "/api/chat":
@@ -792,6 +796,24 @@ class Handler(BaseHTTPRequestHandler):
             self._json(result)
             return
         self._json({"error": "Not found"}, 404)
+
+    def _upload(self, length: int, query: dict) -> None:
+        """A raw CSV or XLSX body (?name=file.xlsx), stored under data/uploads/<id>/."""
+        name = Path((query.get("name") or [""])[0]).name
+        try:
+            uploads.check_size(length)
+        except uploads.UploadError as exc:
+            self.close_connection = True
+            self._json({"error": str(exc)}, 413)
+            return
+        data = self.rfile.read(length) if length else b""
+        try:
+            saved = uploads.save(name, data)
+        except uploads.UploadError as exc:
+            self._json({"error": str(exc)}, 400)
+            return
+        columns, rows = saved.pop("table")
+        self._json({**saved, "text_columns": uploads.text_columns(columns, rows)})
 
     def _file(self, path: str) -> None:
         relative = "index.html" if path in {"", "/"} else path.split("?", 1)[0].lstrip("/")

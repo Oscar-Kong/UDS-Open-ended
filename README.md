@@ -137,6 +137,8 @@ EMBEDDINGS=local
 
 Everything that belongs to one survey lives in a profile file: the survey question, which columns to read, the colleges, campuses, and levels with their other names, the year range, the reasons to count with their keyword patterns and review notes, the refusal wording, the start-screen questions, and whether sensitive columns (race, gender) may be used. The advantage survey's profile is `profiles/uds_advantage.json` and loads by default. A profile with a missing or wrong field is refused with a plain message naming the field.
 
+Other surveys can be uploaded as a CSV or Excel (.xlsx) file, up to 50 MB. The file is kept only on this machine, under `data/uploads/`, which git ignores. A file that is empty, is not CSV or Excel, is too large, or has no column of written comments is refused with a plain reason.
+
 ## Stages after this
 
 1. Embed the explanation bucket with a small local model (`bge-small-en-v1.5` or MiniLM), after collapsing duplicate wording. Cluster, and split the co-op cluster.
