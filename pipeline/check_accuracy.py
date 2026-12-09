@@ -600,7 +600,72 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("failure-reasons", _failure_reasons()))
     outcomes.append(("provider-requests", _provider_requests()))
     outcomes.append(("connections", _connections()))
+    outcomes.append(("history-edit", _history_edit()))
     return outcomes
+
+
+def _history_edit() -> list[str]:
+    """Editing the last question replaces its turn: same message count, other chats untouched,
+    a missing chat or a chat with no turn is rejected, and the title follows the rules."""
+    import copy
+    import json as _json
+    import tempfile
+
+    from pipeline.history import ChatLog, _title
+
+    problems = []
+    answer_a = {"text": "First answer.", "source": "filter"}
+    answer_b = {"text": "Second answer.", "source": "filter"}
+    with tempfile.TemporaryDirectory() as folder:
+        log = ChatLog(Path(folder) / "chats.json")
+        two = log.append_turn(None, "What is the main reason?", answer_a, "m")
+        log.append_turn(two["id"], "How many say yes?", answer_a, "m")
+        other = log.append_turn(None, "What do CPS students say?", answer_a, "m")
+        named = log.append_turn(None, "Where is no real advantage?", answer_a, "m")
+        log.set_title(named["id"], "No real advantage comments")
+        before = {chat["id"]: copy.deepcopy(chat) for chat in _json.loads(log.path.read_text())["chats"]}
+
+        edited = log.replace_last(two["id"], "How many say no?", answer_b, "m")
+        messages = edited["messages"]
+        if len(messages) != len(before[two["id"]]["messages"]):
+            problems.append(f"message count changed from {len(before[two['id']]['messages'])} to {len(messages)}")
+        if [m["content"] for m in messages] != ["What is the main reason?", "First answer.", "How many say no?", "Second answer."]:
+            problems.append(f"messages after the edit are {[m['content'] for m in messages]}")
+        if edited["title"] != before[two["id"]]["title"]:
+            problems.append("a chat whose title is its first question lost that title when its later question was edited")
+        after = {chat["id"]: chat for chat in _json.loads(log.path.read_text())["chats"]}
+        for chat_id in (other["id"], named["id"]):
+            if after.get(chat_id) != before[chat_id]:
+                problems.append(f"chat {chat_id} changed when another chat was edited")
+
+        single = log.replace_last(other["id"], "What do CAMD students say?", answer_b, "m")
+        if single["title"] != _title("What do CAMD students say?") or len(single["messages"]) != 2:
+            problems.append(f"a title that was just the old question became {single['title']!r}")
+        kept = log.replace_last(named["id"], "Where do students see no difference?", answer_b, "m")
+        if kept["title"] != "No real advantage comments":
+            problems.append(f"a model-written title was replaced with {kept['title']!r}")
+        if log.set_title(other["id"], "Title for the old question", "What do CPS students say?") is not None:
+            problems.append("a title written for an edited-away question was saved")
+
+        for chat_id, error, label in (("nope", LookupError, "a chat that doesn't exist"),):
+            try:
+                log.replace_last(chat_id, "Anything?", answer_b, "m")
+                problems.append(f"editing {label} was accepted")
+            except error:
+                pass
+        if log.last_turn("nope") != "missing":
+            problems.append("last_turn does not report a missing chat")
+        empty = _json.loads(log.path.read_text())
+        empty["chats"].append({"id": "empty", "title": "New chat", "messages": [], "updated": ""})
+        log.path.write_text(_json.dumps(empty))
+        try:
+            log.replace_last("empty", "Anything?", answer_b, "m")
+            problems.append("editing a chat with no question was accepted")
+        except ValueError:
+            pass
+        if len(_json.loads(log.path.read_text())["chats"]) != 4:
+            problems.append("a rejected edit changed the number of chats")
+    return problems
 
 
 def _connections():

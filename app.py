@@ -597,16 +597,38 @@ class Handler(BaseHTTPRequestHandler):
                 settings = load_settings()
             elif model:
                 settings = {**settings, "model": model}
+            chat_id = str(body.get("chat_id") or "").strip() or None
+            replace_last = body.get("replace_last") is True
+            if replace_last:
+                # Editing: only the last question of a chat that exists. Checked before the
+                # answer is worked out, and again under the lock when it is saved.
+                problem = CHATS.last_turn(chat_id) if chat_id else "missing"
+                if problem == "missing":
+                    self._json({"error": "That chat no longer exists, so its question cannot be edited."}, 404)
+                    return
+                if problem:
+                    self._json({"error": "This chat has no question to edit."}, 400)
+                    return
             dataset, records = LIBRARY.snapshot()
             outcome = reply(records, message, settings)
-            chat_id = str(body.get("chat_id") or "").strip() or None
-            saved = CHATS.append_turn(chat_id, message, outcome, settings.get("model") or model, dataset)
-            if len(saved.get("messages") or []) == 2:
+            if replace_last:
+                try:
+                    saved = CHATS.replace_last(chat_id, message, outcome, settings.get("model") or model, dataset)
+                except LookupError as exc:
+                    self._json({"error": str(exc)}, 404)
+                    return
+                except ValueError as exc:
+                    self._json({"error": str(exc)}, 400)
+                    return
+            else:
+                saved = CHATS.append_turn(chat_id, message, outcome, settings.get("model") or model, dataset)
+            # A one-turn chat gets a model title, unless an edit kept a title the model wrote.
+            if len(saved.get("messages") or []) == 2 and saved.get("title_source") != "model":
 
                 def _title_later(chat_id: str, question: str, answer: str, call: dict) -> None:
                     title = chat_title(question, answer, call)
                     if title:
-                        CHATS.set_title(chat_id, title)
+                        CHATS.set_title(chat_id, title, question)
 
                 threading.Thread(
                     target=_title_later,
@@ -619,6 +641,7 @@ class Handler(BaseHTTPRequestHandler):
                 "model": settings.get("model") or model,
                 "title": saved.get("title") or "",
                 "dataset": dataset,
+                "replaced": replace_last,
             })
             return
         if path == "/api/chats":
