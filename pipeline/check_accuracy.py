@@ -601,7 +601,67 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("provider-requests", _provider_requests()))
     outcomes.append(("connections", _connections()))
     outcomes.append(("history-edit", _history_edit()))
+    outcomes.append(("quote-retrieval", _quote_retrieval(records)))
     return outcomes
+
+
+# Fixed questions and the quote ids BM25 retrieval should return, in order.
+RETRIEVAL_CASES = [
+    ("Why do students say co-op is an advantage?", [10279, 19365, 2953]),
+    ("What do students say about cost and debt?", [13188, 4594, 15792]),
+    ("What do Khoury students say about networking?", [13588, 7793, 2134]),
+    ("Do students mention salary?", [7126, 22393, 21800]),
+    ("give me yes and no count as per colleges", [5358, 667, 6031]),
+]
+
+
+def _quote_retrieval(records) -> list[str]:
+    """Quotes come back as the expected ids, are explanations from the slice they were
+    picked for, are shown word for word, and no two are near-copies."""
+    from pipeline import answer as answer_module
+    from pipeline import retrieve
+    from pipeline.hard_filter import FUNCTION
+
+    problems = []
+    original = answer_module._quotes
+    seen: list[tuple[list, list]] = []
+
+    def spy(slice_records, *args, **kwargs):
+        picked = original(slice_records, *args, **kwargs)
+        seen.append((slice_records, picked))
+        return picked
+
+    answer_module._quotes = spy
+    try:
+        for question, expected in RETRIEVAL_CASES:
+            seen.clear()
+            result = answer_module.answer(records, question)
+            shown = [quote for piece in result["slices"] for quote in piece.get("quotes") or []]
+            ids = [quote["id"] for quote in shown]
+            if ids != expected:
+                problems.append(f"{question!r} quotes {ids}, expected {expected}")
+            for slice_records, picked in seen:
+                inside = {record.id for record in slice_records}
+                shapes = []
+                for record in picked:
+                    if record.id not in inside:
+                        problems.append(f"{question!r} quote {record.id} is outside its slice")
+                    if record.bucket != "pass":
+                        problems.append(f"{question!r} quote {record.id} is {record.bucket}, not an explanation")
+                    shape = set(retrieve.tokens(record.normalized, FUNCTION))
+                    if any(retrieve.near_copy(shape, other) for other in shapes):
+                        problems.append(f"{question!r} quote {record.id} is a near-copy of another quote")
+                    shapes.append(shape)
+            by_id = {record.id: record for record in records}
+            for quote in shown:
+                full, text = by_id[quote["id"]].text, quote["text"]
+                if text != full and not (text.endswith("…") and full.startswith(text[:-1])):
+                    problems.append(f"{question!r} quote {quote['id']} is not word for word")
+    finally:
+        answer_module._quotes = original
+    if not retrieve.near_copy(set("a b c d e".split()), set("a b c d f".split())):
+        problems.append("two comments sharing 4 of 6 words are not treated as near-copies")
+    return problems
 
 
 def _history_edit() -> list[str]:

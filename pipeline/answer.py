@@ -12,6 +12,7 @@ import re
 import unicodedata
 
 from pipeline.corpus import QUESTION, Record
+from pipeline import retrieve
 from pipeline.hard_filter import FUNCTION, normalize
 
 # Patterns run on normalized text. Short theme words are whole tokens so
@@ -365,7 +366,7 @@ def answer(
         and unmeasured(parsed["normalized"]) is None
         and plan_refusal in (None, "needs_two_groups")
     ):
-        payload = _breakdown(records, by, spec)
+        payload = _breakdown(records, by, spec, text)
         if parsed.get("read_as"):
             payload["read_as"] = parsed["read_as"]
         if plan is not None:
@@ -1473,7 +1474,7 @@ def _breakdown_label(key, by: str) -> str:
     return str(key).split(",")[0]
 
 
-def _breakdown(records: list[Record], by: str, spec: dict) -> dict:
+def _breakdown(records: list[Record], by: str, spec: dict, text: str = "") -> dict:
     """Counts per group for one grouping. Code does every count; nothing here is written by a model."""
     # Named groups in other groupings filter the comments; the grouping itself is split, not filtered.
     base_group = {
@@ -1588,7 +1589,7 @@ def _breakdown(records: list[Record], by: str, spec: dict) -> dict:
         breakdown.update(extras)
 
     lead = _lead(overall)
-    quotes = _quotes(overall["records"], [], [], None if lead is None else lead["id"]) if support == "enough" else []
+    quotes = _quotes(overall["records"], [], [], None if lead is None else lead["id"], text) if support == "enough" else []
     payload = {
         "mode": "breakdown",
         "support": support,
@@ -1713,6 +1714,7 @@ def _compose(question: str, mode: str, slices: list[dict], focus, residual: list
             focus,
             quote_residual,
             None if lead is None else lead["id"],
+            question,
         )
 
     support = _support(slices, mode)
@@ -1943,7 +1945,10 @@ def _lead(piece: dict) -> dict | None:
     return None
 
 
-def _quotes(records: list[Record], focus, residual: list[str], lead_id: str | None) -> list[Record]:
+def _quotes(
+    records: list[Record], focus, residual: list[str], lead_id: str | None, question: str = ""
+) -> list[Record]:
+    """Three explanations from this slice, ranked by BM25 against the question."""
     patterns: list[re.Pattern[str]] = []
     if focus:
         for _, _, compiled in focus:
@@ -1959,28 +1964,16 @@ def _quotes(records: list[Record], focus, residual: list[str], lead_id: str | No
         matched = [record for record in pool if any(pattern.search(record.normalized) for pattern in patterns)]
         if matched:
             pool = matched
-    def rank(record: Record) -> tuple:
+
+    def tiebreak(record: Record) -> tuple:
         positions = [match.start() for pattern in patterns for match in [pattern.search(record.normalized)] if match]
         earliest = min(positions) if positions else 10_000
         return (earliest, 0 if 18 <= record.words <= 70 else 1, abs(record.words - 40), -record.year, record.id)
 
-    pool.sort(key=rank)
-    picked: list[Record] = []
-    seen_colleges: set[str] = set()
-    for record in pool:
-        if record.college in seen_colleges and len(picked) < 3:
-            continue
-        picked.append(record)
-        seen_colleges.add(record.college)
-        if len(picked) == 3:
-            break
-    if len(picked) < 3:
-        for record in pool:
-            if record not in picked:
-                picked.append(record)
-            if len(picked) == 3:
-                break
-    return picked
+    cues = residual if residual and not focus else retrieve.cue_terms([pattern.pattern for pattern in patterns])
+    query = retrieve.query_terms(question, cues, FUNCTION)
+    ranked = retrieve.rank(pool, query, tiebreak, FUNCTION)
+    return retrieve.pick(ranked, 3, FUNCTION)
 
 
 def _public_slice(piece: dict, quotes: list[Record], focus_ids: set[str] | None) -> dict:
