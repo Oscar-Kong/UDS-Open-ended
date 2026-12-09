@@ -1,4 +1,5 @@
 # Rules for this project (v2 branch)
+- The approved plan is in docs/v2-plan.md. Read it at the start of every session.
 - Work only on branch v2. Never commit to, push to, or merge into main.
 - Never push to upstream. Only push to origin v2, and only after I say yes.
 - Python standard library only for the core app. No new pip packages are required to run it. Optional extras must be behind a setting, and the app must still run without them.
