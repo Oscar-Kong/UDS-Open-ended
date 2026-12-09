@@ -60,7 +60,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 
 .app {
   display: grid;
-  grid-template-columns: 272px minmax(0, 1fr);
+  grid-template-columns: 212px minmax(0, 1fr);
   height: 100dvh;
   max-height: 100dvh;
   overflow: hidden;
@@ -79,8 +79,8 @@ aside {
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
-  padding: var(--space-lg) var(--space-md);
-  padding-left: max(var(--space-md), env(safe-area-inset-left));
+  padding: var(--space-lg) 12px;
+  padding-left: max(12px, env(safe-area-inset-left));
 }
 .brand, .new-chat, nav, .side-note { flex-shrink: 0; }
 
