@@ -258,6 +258,56 @@ REFUSALS = {
     ),
 }
 
+# The first sentence of every answer the comments cannot give. Plain words:
+# what is missing, not how the filter works.
+CANT = "I can't answer this from these comments because"
+REFUSAL_LINES = {
+    "outside_years": f"{CANT} the survey covers 2016 to 2026, and the question names a year outside that range.",
+    "needs_year": f"{CANT} a question about change needs a year to compare, such as after 2020.",
+    "needs_two_groups": f"{CANT} a comparison needs two named groups, such as two colleges, two levels, two campuses, or two years.",
+    "no_field": f"{CANT} the survey does not record that group of students.",
+    "off_topic": f"{CANT} the question is about something the comments do not cover.",
+}
+
+# Quantities the survey never measured. A question that asks for one is
+# refused in its first sentence, even when some comments mention the word.
+_QUANTITY = re.compile(
+    r"\b(?:average|averages|mean|median|typical|how much|amount|amounts|rate|rates|"
+    r"percent|percentage|proportion|what share|how many)\b"
+)
+_MEASURES = [
+    ("salary", r"\b(?:salary|salaries|pay|paid|wages?|income|earn|earns|earnings|compensation)\b"),
+    ("GPA or grade", r"\b(?:gpa|gpas|grades?)\b"),
+    ("score", r"\b(?:scores?)\b"),
+    ("hiring or job placement", r"\b(?:hired|hiring|employed|employment|placement|placements|job offers?|get jobs?|got jobs?)\b"),
+]
+_ALWAYS_UNMEASURED = re.compile(r"\b(?:gpa|gpas|scores?)\b")
+
+
+def unmeasured(normalized: str) -> dict | None:
+    """The measure a question asks for that the survey does not record, or None."""
+    for name, pattern in _MEASURES:
+        hit = re.search(pattern, normalized)
+        if hit is None:
+            continue
+        if not (_QUANTITY.search(normalized) or _ALWAYS_UNMEASURED.search(normalized)):
+            continue
+        phrase = re.search(
+            rf"\b(average|mean|median|typical)\s+((?:\w+\s+){{0,2}}?){hit.group(0)}\b", normalized
+        )
+        if phrase:
+            asked = phrase.group(0)
+            asked = ("an " if asked[0] in "aeiou" else "a ") + asked
+        else:
+            asked = "that figure"
+        asked = re.sub(r"\bgpas?\b", lambda m: m.group(0).upper().replace("S", "s"), asked)
+        line = f"This survey doesn't include {name} data, so I can't give {asked}."
+        term = hit.group(0).split()[-1]
+        shown = {"gpa": "GPA", "gpas": "GPAs"}.get(term, term)
+        return {"measure": name, "term": term, "shown": shown, "line": line}
+    return None
+
+
 FOLLOWUPS = [
     "What advantages do students actually describe?",
     "How many say yes, no, or that they are unsure?",
@@ -338,23 +388,30 @@ def answer(
         )
         terms = _topic_terms(_leftover(parsed["normalized"], focus, residual))
         if bare_change:
-            refusal = REFUSALS["needs_year"]
+            refusal = "needs_year"
         elif ungrouped:
-            refusal = REFUSALS["needs_two_groups"]
+            refusal = "needs_two_groups"
     else:
         terms = residual
         if plan.get("refuse") in REFUSALS:
-            refusal = REFUSALS[plan["refuse"]]
+            refusal = plan["refuse"]
         elif plan.get("mode") == "compare" and len(groups) < 2:
-            refusal = REFUSALS["needs_two_groups"]
+            refusal = "needs_two_groups"
+    missing = unmeasured(parsed["normalized"])
+    if missing:
+        # Search only for the measure itself, never for "average" or "rate".
+        terms = [missing["term"]]
     note = ""
+    refusal_line = ""
     mentions = None
     if _outside_years(text):
         mode = "unsupported"
         note = REFUSALS["outside_years"]
+        refusal_line = REFUSAL_LINES["outside_years"]
     elif refusal:
         mode = "unsupported"
-        note = refusal
+        note = REFUSALS[refusal]
+        refusal_line = REFUSAL_LINES[refusal]
     elif terms:
         named = []
         for _, _, focus_patterns in focus:
@@ -381,6 +438,7 @@ def answer(
         if not any(item["matched"] for item in mentions["groups"]):
             mode = "unsupported"
             note = f"No comment in this slice mentions {topic}."
+            refusal_line = f'{CANT} no comment mentions "{topic}". If that is a typo, check the spelling.'
         else:
             note = (
                 f"The survey does not count {topic} as a reason. These figures are only the comments "
@@ -392,6 +450,26 @@ def answer(
         payload["basis"] = "mentions"
         payload["mentions"] = mentions
         payload["headline"] = _mention_headline(mentions, payload)
+    if refusal_line:
+        payload["headline"] = refusal_line
+    if missing:
+        # The survey never measured this. Refuse first, then say what is there.
+        matched = sum(item["matched"] for item in (mentions or {}).get("groups") or [])
+        quoted = any(piece.get("quotes") for piece in payload.get("slices") or [])
+        if missing["line"] not in payload["headline"]:
+            if matched:
+                rest = f"{matched:,} comments mention {missing['shown']}" + ("; a few are shown below." if quoted else ".")
+            else:
+                rest = f"No comment mentions {missing['shown']}."
+            payload["headline"] = f"{missing['line']} {rest}"
+        payload["support"] = "insufficient"
+        payload["unmeasured"] = missing["measure"]
+        note = (
+            f"The survey does not record {missing['measure']} data. Say that first, then at most one sentence "
+            f"on how many comments mention {missing['shown']}. Do not rank reasons."
+        )
+    if payload.get("support") == "insufficient" or mode == "unsupported":
+        payload["refusal"] = payload["headline"].split(". ")[0].rstrip(".") + "."
     if note:
         payload["note"] = note
     if plan is not None:
@@ -454,16 +532,21 @@ def _mention_headline(mentions: dict, payload: dict) -> str:
     if len(groups) == 1:
         opening = f"{groups[0]['matched']:,} comments mention {topic}."
     else:
-        opening = " ".join(f"{item['label']}: {item['matched']:,} comments." for item in groups[:2])
+        left, right = groups[:2]
+        opening = (
+            f"{left['matched']:,} comments from {plain_group(left['label'])} and "
+            f"{right['matched']:,} from {plain_group(right['label'])} mention {topic}."
+        )
     if payload.get("support") == "insufficient":
-        return f"{opening} That is too few to say what they have in common."
+        fewest = min(item["matched"] for item in groups[:2])
+        return f"{CANT} only {fewest:,} comments mention {topic}, too few to say what they have in common."
     lead = None
     slices = payload.get("slices") or []
     if len(slices) == 1:
         named = [theme for theme in slices[0].get("themes") or [] if theme.get("explanations")]
         lead = max(named, key=lambda theme: theme["explanations"], default=None)
     if lead:
-        return f"{opening} The counted reason they name most is {lead['label'].lower()}."
+        return f"{opening} The advantage they name most often is {lead['label'].lower()}."
     return f"{opening} {payload.get('headline') or ''}".strip()
 
 
@@ -905,6 +988,84 @@ def _is_grad(level: str) -> bool:
     return "graduate" in text and "undergrad" not in text
 
 
+_LEVEL_NOUNS = {"Undergraduates": "undergraduates", "Graduates": "graduate students", "Law": "law students"}
+_CAMPUS_NAMES = {label.split(",")[0] for label, _ in CAMPUSES}
+
+
+def plain_group(label: str) -> str:
+    """A slice label read aloud: "Graduates" is graduate students, "Law · 2016" is law students in 2016."""
+    label = re.sub(r"^Comments mentioning .*$|\s·\smentioning .*$", "", label or "").strip()
+    if not label or label == "All respondents":
+        return "students"
+    parts = label.split(" · ")
+    years = [part for part in parts if part[:1].isdigit()]
+    campus = [part for part in parts if part in _CAMPUS_NAMES]
+    levels = [part for part in parts if part in _LEVEL_NOUNS]
+    others = [part for part in parts if part not in years and part not in campus and part not in levels]
+    noun = _LEVEL_NOUNS[levels[0]] if levels else "students"
+    if noun == "law students" and "Law" in others:
+        others.remove("Law")
+    phrase = " ".join(others + [noun])
+    if campus:
+        phrase += f" at the {campus[0]} campus"
+    if years:
+        phrase += f" in {years[0]}"
+    return phrase
+
+
+def _cap(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _periods(left: dict, right: dict) -> bool:
+    return all(piece["label"][:1].isdigit() and " · " not in piece["label"] for piece in (left, right))
+
+
+def _reason_gap(left: dict, right: dict, theme_id: str, label: str) -> str:
+    """How often one reason came up in each group, in everyday words, with both values."""
+    a = next((theme["share"] for theme in left["themes"] if theme["id"] == theme_id), 0)
+    b = next((theme["share"] for theme in right["themes"] if theme["id"] == theme_id), 0)
+    if _periods(left, right):
+        where = "in both periods"
+        place = lambda piece: f"in {piece['label']}"  # noqa: E731
+    else:
+        where = f"among {plain_group(left['label'])} and {plain_group(right['label'])}"
+        place = lambda piece: f"among {plain_group(piece['label'])}"  # noqa: E731
+    if abs(a - b) <= 2:
+        return f"{_cap(label)} came up about as often {where} ({a}% vs {b}%)."
+    high, low = (left, right) if a > b else (right, left)
+    return f"{_cap(label)} came up more often {place(high)} than {place(low)} ({max(a, b)}% vs {min(a, b)}%)."
+
+
+def _yes_gap(left: dict, right: dict) -> str:
+    left_yes, _ = _yes_share(left)
+    right_yes, _ = _yes_share(right)
+    if abs(left_yes - right_yes) <= 2:
+        return (
+            f"{_cap(plain_group(left['label']))} and {plain_group(right['label'])} were about as likely "
+            f"to say yes ({left_yes}% vs {right_yes}%)."
+        )
+    low, high = (left, right) if left_yes < right_yes else (right, left)
+    return (
+        f"{_cap(plain_group(low['label']))} were less likely to say yes than {plain_group(high['label'])}: "
+        f"{min(left_yes, right_yes)}% vs {max(left_yes, right_yes)}%."
+    )
+
+
+# How a reason reads after "N comments that give a reason ...".
+THEME_PHRASES = {
+    "coop": "name co-op and internships",
+    "experience": "name work or industry experience",
+    "network": "name the network and alumni",
+    "reputation": "name the Northeastern name and reputation",
+    "career": "name hiring and the resume",
+    "place": "name the location or other campuses",
+    "parity": "say there is no real difference",
+    "cost": "raise cost, time, or stress",
+    "faculty": "name faculty and courses",
+}
+
+
 def _summarize(records: list[Record], label: str) -> dict:
     kept = [record for record in records if record.bucket != "exclude"]
     buckets = {name: 0 for name in ("pass", "label_only", "stance_only", "exclude")}
@@ -971,7 +1132,7 @@ def _compose(question: str, mode: str, slices: list[dict], focus, residual: list
         return {
             "mode": mode,
             "support": "insufficient",
-            "headline": "These comments don't answer that.",
+            "headline": f"{CANT} the comments do not cover it.",
             "paragraphs": [
                 f"The survey item is: {QUESTION}",
                 "The hard filter can count positions, short labels, and a fixed set of reason cues. "
@@ -997,7 +1158,7 @@ def _compose(question: str, mode: str, slices: list[dict], focus, residual: list
     support = _support(slices, mode)
     paragraphs = []
     if mode == "compare":
-        headline, paragraphs = _compare_copy(slices, support, focus)
+        headline, paragraphs = _compare_copy(slices, support, focus, _asks_reasons(question))
     elif mode == "stance":
         headline, paragraphs = _stance_copy(slices[0], support)
     else:
@@ -1047,13 +1208,18 @@ def _stance_copy(piece: dict, support: str) -> tuple[str, list[str]]:
     yes_share = _pct(stance["yes"], labeled) if labeled else 0
     if support == "insufficient":
         return (
-            "Too few comments in this slice to report a split.",
+            f"{CANT} there are too few comments from {plain_group(piece['label'])} to count yes and no.",
             [
                 f"{piece['label']} has {piece['kept']} comments left after non-responses were set aside.",
                 "Twenty is the floor used here for a headcount. Widen the year, college, or campus.",
             ],
         )
-    headline = f"Where the opening position is clear, {yes_share}% say yes."
+    if yes_share > 50:
+        headline = f"Most students whose comment starts with a clear answer said yes ({yes_share}%)."
+    elif yes_share == 50:
+        headline = f"Half of the students whose comment starts with a clear answer said yes ({yes_share}%)."
+    else:
+        headline = f"Fewer than half of the students whose comment starts with a clear answer said yes ({yes_share}%)."
     paragraphs = [
         (
             f"{piece['label']}: {piece['n']:,} responses. "
@@ -1080,7 +1246,7 @@ def _stance_copy(piece: dict, support: str) -> tuple[str, list[str]]:
 def _theme_copy(piece: dict, focus, support: str) -> tuple[str, list[str]]:
     if support == "insufficient":
         return (
-            "There aren't enough explanations in this slice to say why.",
+            f"{CANT} too few comments from {plain_group(piece['label'])} give a reason.",
             [
                 (
                     f"{piece['label']} has {piece['buckets']['pass']:,} explanatory comments and "
@@ -1097,18 +1263,19 @@ def _theme_copy(piece: dict, focus, support: str) -> tuple[str, list[str]]:
     lead = themes[0] if themes else None
     if lead is None:
         return (
-            "The explanations in this slice don't use the reason cues this stage knows.",
+            "None of the comments that give a reason use the words this tool counts as reasons.",
             [
                 f"{piece['buckets']['pass']:,} comments were long enough to keep, and none of them hit the keyword list.",
                 "That is a limit of the keyword stage, not proof the comments are empty. The next stage, embeddings, is what reads those.",
             ],
         )
     if focus:
-        headline = f"{lead['explanations']:,} explanations are about {lead['label'].lower()}."
+        phrase = THEME_PHRASES.get(lead["id"], f"name {lead['label'].lower()}")
+        headline = f"{lead['explanations']:,} comments that give a reason {phrase}."
     elif lead["share"] >= 35:
-        headline = f"The reason these comments spell out is {lead['label'].lower()}."
+        headline = f"The advantage students name most often is {lead['label'].lower()}."
     else:
-        headline = "The explanations don't collapse to one reason."
+        headline = "Students name several different advantages, and no single one stands out."
     others = [theme for theme in themes[1:4] if theme["explanations"] >= 5]
     other_text = ", ".join(f"{theme['label'].lower()} ({theme['explanations']:,}, {theme['share']}%)" for theme in others)
     paragraphs = [
@@ -1137,42 +1304,45 @@ def _theme_copy(piece: dict, focus, support: str) -> tuple[str, list[str]]:
     return headline, paragraphs
 
 
-def _compare_copy(slices: list[dict], support: str, focus=None) -> tuple[str, list[str]]:
+def _asks_reasons(question: str) -> bool:
+    return re.search(r"\b(?:reasons?|why|benefits?|benifit\w*|cited|cite)\b", normalize(question)) is not None
+
+
+def _compare_copy(slices: list[dict], support: str, focus=None, about_reasons: bool = False) -> tuple[str, list[str]]:
+    """One plain sentence with the gap the question is about. The table holds the rest."""
     left, right = slices[0], slices[1]
     left_lead = _lead(left)
     right_lead = _lead(right)
     left_yes, left_labeled = _yes_share(left)
     right_yes, right_labeled = _yes_share(right)
+    both_counted = left_labeled >= 40 and right_labeled >= 40
     same_reason = left_lead and right_lead and left_lead["id"] == right_lead["id"]
-    yes_gap = abs(left_yes - right_yes) if left_labeled >= 40 and right_labeled >= 40 else 0
     if support == "insufficient":
-        headline = f"{left['label']} and {right['label']} don't both have enough explanation to compare."
+        headline = (
+            f"{CANT} {plain_group(left['label'])} or {plain_group(right['label'])} "
+            "have too few comments that give a reason to compare."
+        )
     elif focus and len(focus) == 1:
         theme_id, label, _patterns = focus[0]
-        left_n = _theme_explanations(left, theme_id)
-        right_n = _theme_explanations(right, theme_id)
+        headline = _reason_gap(left, right, theme_id, label.lower())
+    elif about_reasons and same_reason:
+        headline = _reason_gap(left, right, left_lead["id"], left_lead["label"].lower())
+    elif about_reasons and left_lead and right_lead:
         headline = (
-            f"{left['label']} has {left_n:,} explanations about {label.lower()}. "
-            f"{right['label']} has {right_n:,}."
+            f"{_cap(plain_group(left['label']))} most often name {left_lead['label'].lower()}, "
+            f"and {plain_group(right['label'])} most often name {right_lead['label'].lower()}."
         )
-        if yes_gap >= 12:
-            lower = left if left_yes < right_yes else right
-            headline += (
-                f" The {lower['label']} group opens with yes less often "
-                f"({min(left_yes, right_yes)}% vs {max(left_yes, right_yes)}%)."
-            )
-    elif same_reason and yes_gap >= 12:
-        lower = left if left_yes < right_yes else right
-        headline = (
-            f"Both lead with {left_lead['label'].lower()}. "
-            f"The {lower['label']} group opens with yes less often ({min(left_yes, right_yes)}% vs {max(left_yes, right_yes)}%)."
-        )
+    elif both_counted:
+        headline = _yes_gap(left, right)
     elif same_reason:
-        headline = f"{left['label']} and {right['label']} spell out the same leading reason."
+        headline = _reason_gap(left, right, left_lead["id"], left_lead["label"].lower())
     elif left_lead and right_lead:
-        headline = f"{left['label']} leads with {left_lead['label'].lower()}. {right['label']} leads with {right_lead['label'].lower()}."
+        headline = (
+            f"{_cap(plain_group(left['label']))} most often name {left_lead['label'].lower()}, "
+            f"and {plain_group(right['label'])} most often name {right_lead['label'].lower()}."
+        )
     else:
-        headline = f"{left['label']} and {right['label']} are hard to compare on reasons."
+        headline = f"{_cap(plain_group(left['label']))} and {plain_group(right['label'])} are hard to compare on reasons."
     paragraphs = []
     for piece, lead in ((left, left_lead), (right, right_lead)):
         stance = piece["stance"]

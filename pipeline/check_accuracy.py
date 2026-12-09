@@ -57,10 +57,11 @@ CASES = [
     {
         "id": "starting-salary",
         "question": "What is the average starting salary?",
-        "support": "enough",
+        "support": "insufficient",
         "basis": "mentions",
         "quotes": True,
-        "chart": "comments that mention salary",
+        "chart": None,
+        "refusal": "This survey doesn't include salary data, so I can't give an average starting salary.",
     },
     {
         "id": "law-2016",
@@ -68,6 +69,7 @@ CASES = [
         "support": "insufficient",
         "quotes": False,
         "chart": None,
+        "refusal": "I can't answer this from these comments because",
     },
 ]
 
@@ -132,12 +134,50 @@ WORDING_CASES = [
         "support": "insufficient",
         "quotes": False,
         "chart": None,
+        "refusal": "I can't answer this from these comments because no comment mentions",
     },
     {
         "question": "What do students in 2015 say?",
         "support": "insufficient",
         "quotes": False,
         "chart": None,
+        "refusal": "I can't answer this from these comments because the survey covers 2016 to 2026",
+    },
+    {
+        "question": "What is the hiring rate for Khoury graduates?",
+        "support": "insufficient",
+        "chart": None,
+        "refusal": "This survey doesn't include hiring or job placement data",
+    },
+    {
+        "question": "What is the average GPA of engineering students?",
+        "support": "insufficient",
+        "chart": None,
+        "refusal": "This survey doesn't include GPA or grade data, so I can't give an average GPA.",
+    },
+    {
+        "question": "What do students say about salary?",
+        "support": "enough",
+        "basis": "mentions",
+        "chart": "comments that mention salary",
+    },
+    {
+        "question": "How do students compare by college?",
+        "support": "insufficient",
+        "chart": None,
+        "refusal": "I can't answer this from these comments because a comparison needs two named groups",
+    },
+    {
+        "question": "How do undergraduate and graduate students differ?",
+        "headline": "Graduate students were less likely to say yes than undergraduates: 49% vs 75%.",
+    },
+    {
+        "question": "What changed in the reasons after 2020?",
+        "headline": "Co-op and internships came up",
+    },
+    {
+        "question": "How many say yes, and how many say no?",
+        "headline": "Most students whose comment starts with a clear answer said yes (63%).",
     },
 ]
 
@@ -193,6 +233,65 @@ SUMMARY_CASES = [
         "brevity": False,
     },
     {
+        "id": "spelled-number",
+        "question": "How many say yes, and how many say no?",
+        "text": "Nine thousand nine hundred thirty-one respondents say yes.",
+        "ok": False,
+    },
+    {
+        "id": "spelled-small-number",
+        "question": "What is the main reason students feel they have an advantage?",
+        "text": "Students name co-op far more often than any other advantage. Three other reasons come up much less often.",
+        "ok": True,
+        "brevity": False,
+        "language": False,
+    },
+    {
+        "id": "salary-no-refusal",
+        "question": "What is the average starting salary?",
+        "text": "Forty-nine comments mention salary, and most of them name co-op.",
+        "ok": False,
+    },
+    {
+        "id": "salary-refusal",
+        "question": "What is the average starting salary?",
+        "text": "This survey doesn't include salary data, so I can't give an average starting salary. "
+        "{mentions} comments mention salary; a few are shown below.",
+        "ok": True,
+        "brevity": False,
+        "language": False,
+    },
+    {
+        "id": "language-bad",
+        "question": "What changed in the reasons after 2020?",
+        "text": "It is surprising that the gap in mentions of co-op and internships between 2016-2020 and 2021-2026 is only 1 point.",
+        "ok": True,
+        "language": True,
+    },
+    {
+        "id": "language-good",
+        "question": "What changed in the reasons after 2020?",
+        "text": "Co-op and internships came up about as often in both periods ({coop_a}% vs {coop_b}%).",
+        "ok": True,
+        "brevity": False,
+        "language": False,
+    },
+    {
+        "id": "language-jargon",
+        "question": "How do undergraduate and graduate students differ?",
+        "text": "The graduate slice has a lower yes share among respondents, notably.",
+        "ok": True,
+        "language": True,
+    },
+    {
+        "id": "compare-gap",
+        "question": "How do undergraduate and graduate students differ?",
+        "text": "Graduate students were less likely to say yes than undergraduates: {yes_b}% vs {yes_a}%.",
+        "ok": True,
+        "brevity": False,
+        "language": False,
+    },
+    {
         "id": "invented-number",
         "question": "What is the main reason students feel they have an advantage?",
         "text": "Co-op leads, and 123,456 students say so.",
@@ -209,13 +308,7 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     for case in SUMMARY_CASES:
         result = answer(records, case["question"])
         result = {**result, "findings": _findings(result), "dashboard": _dashboard(result)}
-        piece = (result.get("slices") or [{}])[0]
-        themes = piece.get("themes") or []
-        text = case["text"].format(
-            comments=piece.get("n", 0),
-            **{"pass": (piece.get("buckets") or {}).get("pass", 0)},
-            lead_share=themes[0].get("share", 0) if themes else 0,
-        )
+        text = case["text"].format(**_case_values(result))
         problems = []
         tidy = tidy_summary(text)
         if "tidy" in case and tidy != case["tidy"]:
@@ -223,15 +316,93 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
         scored = score_output(result, text, records)
         if scored["ok"] != case["ok"]:
             problems.append(f"checks ok is {scored['ok']}, expected {case['ok']}")
-        if "brevity" in case:
-            warned = any(check.get("warn") for check in scored["checks"])
-            if warned != case["brevity"]:
-                problems.append(f"brevity note is {warned}, expected {case['brevity']}")
+        for name in ("brevity", "language"):
+            if name in case:
+                warned = any(check.get("warn") and check["label"].lower() == name for check in scored["checks"])
+                if warned != case[name]:
+                    problems.append(f"{name} note is {warned}, expected {case[name]}")
         outcomes.append((case["id"], problems))
+    outcomes.append(("headlines-plain", _headline_language(records)))
+    outcomes.append(("spelled-retry", _spelled_retry(records)))
     return outcomes
 
 
+def _case_values(result: dict) -> dict:
+    """Figures from the packet that a pasted summary may quote."""
+    from pipeline.chat import _yes_pct
+
+    pieces = result.get("slices") or [{}]
+    piece = pieces[0]
+    themes = piece.get("themes") or []
+
+    def coop(index: int) -> int:
+        if index >= len(pieces):
+            return 0
+        return next((theme["share"] for theme in pieces[index].get("themes") or [] if theme["id"] == "coop"), 0)
+
+    return {
+        "comments": piece.get("n", 0),
+        "pass": (piece.get("buckets") or {}).get("pass", 0),
+        "lead_share": themes[0].get("share", 0) if themes else 0,
+        "mentions": sum(item["matched"] for item in (result.get("mentions") or {}).get("groups") or []),
+        "coop_a": coop(0),
+        "coop_b": coop(1),
+        "yes_a": _yes_pct(pieces[0]) if pieces[0] else 0,
+        "yes_b": _yes_pct(pieces[1]) if len(pieces) > 1 else 0,
+    }
+
+
+def _headline_language(records) -> list[str]:
+    """Every no-key headline follows the same language rules as an LLM summary."""
+    problems = []
+    for case in CASES + WORDING_CASES:
+        result = answer(records, case["question"])
+        if result.get("error"):
+            continue
+        headline = result.get("headline") or ""
+        for problem in language_problems(headline) + [
+            item for item in check_summary(headline, result) if item.startswith("number written")
+        ]:
+            problems.append(f"{case['question']!r}: {problem}")
+    return problems
+
+
+def _spelled_retry(records) -> list[str]:
+    """A spelled-out number is retried once with a fix-up line, then the counted headline is used."""
+    import pipeline.chat as chat
+
+    question = "How many say yes, and how many say no?"
+    result = answer(records, question)
+    calls: list[str] = []
+    original = chat._complete
+    problems = []
+    try:
+        replies = iter(["Nine thousand students say yes.", "Most students who answered clearly said yes."])
+        chat._complete = lambda message, packet, settings, extra="": (calls.append(extra), next(replies))[1]
+        outcome = chat._reply(records, question, {"api_key": "test"}, result)
+        if outcome.get("source") != "model" or "Nine" in outcome.get("text", ""):
+            problems.append("a spelled number was not replaced by the retry")
+        if len(calls) != 2 or not calls[1]:
+            problems.append("the retry did not ask for digits")
+        calls.clear()
+        chat._complete = lambda message, packet, settings, extra="": (calls.append(extra), "Forty students say yes.")[1]
+        outcome = chat._reply(records, question, {"api_key": "test"}, result)
+        if outcome.get("source") != "filter" or not (outcome.get("accuracy") or {}).get("rejected"):
+            problems.append("two spelled numbers did not fall back to the counted headline")
+        if outcome.get("text") != result.get("headline"):
+            problems.append("the fallback text is not the counted headline")
+    finally:
+        chat._complete = original
+    return problems
+
+
 REFUSAL = (
+    "can't answer",
+    "cannot answer",
+    "can't give",
+    "cannot give",
+    "doesn't include",
+    "does not include",
     "don't answer",
     "do not answer",
     "does not answer",
@@ -325,6 +496,14 @@ def check_packet(result: dict, by_id: dict, case: dict) -> list[str]:
             problems.append(f"expected no chart, found {title!r}")
         elif case["chart"] and case["chart"].lower() not in title.lower():
             problems.append(f"chart title is {title!r}, expected it to include {case['chart']!r}")
+    if case.get("refusal"):
+        headline = result.get("headline") or ""
+        if not headline.startswith(case["refusal"]):
+            problems.append(f"headline is {headline!r}, expected it to start with {case['refusal']!r}")
+        if not result.get("refusal"):
+            problems.append("the packet has no refusal sentence")
+    if case.get("headline") and not (result.get("headline") or "").startswith(case["headline"]):
+        problems.append(f"headline is {result.get('headline')!r}, expected it to start with {case['headline']!r}")
     slices = result.get("slices") or []
     if case.get("slices") and len(slices) != case["slices"]:
         problems.append(f"{len(slices)} slices, expected {case['slices']}")
@@ -391,7 +570,55 @@ def score_output(result: dict, text: str, records) -> dict:
         checks.append({"ok": True, "warn": True, "label": "Brevity", "detail": detail})
     else:
         checks.append({"ok": True, "label": "Brevity", "detail": "The summary is short and does not repeat the side panel or chart."})
+    words = language_problems(text)
+    if words:
+        detail = words[0][:1].upper() + words[0][1:] + "."
+        checks.append({"ok": True, "warn": True, "label": "Language", "detail": detail})
+    else:
+        checks.append({"ok": True, "label": "Language", "detail": "The summary uses plain words, with no statistics jargon or opinion words."})
     return {"ok": ok, "checks": checks}
+
+
+# Words a university reader should not have to decode, and words that turn a
+# count into an opinion. A hit is a note, never a failure.
+JARGON = [
+    r"percentage points?", r"points?", r"shares?", r"slices?", r"stances?", r"support", r"explanations?",
+    r"short labels?", r"respondents?", r"distributions?",
+]
+OPINION = [
+    r"surprising(?:ly)?", r"notabl[ey]", r"interesting(?:ly)?", r"remarkabl[ey]", r"(?:it is )?worth noting",
+    r"striking(?:ly)?", r"unfortunately",
+]
+
+
+def language_problems(text: str) -> list[str]:
+    lowered = (text or "").lower()
+    problems = []
+    jargon = sorted({m.group(0) for pattern in JARGON for m in re.finditer(rf"\b{pattern}\b", lowered)})
+    if re.search(r"\bn\s*=", lowered):
+        jargon.append("n=")
+    if jargon:
+        problems.append("the summary uses statistics words (" + ", ".join(jargon[:4]) + ")")
+    opinion = sorted({m.group(0) for pattern in OPINION for m in re.finditer(rf"\b{pattern}\b", lowered)})
+    if opinion:
+        problems.append("the summary uses opinion words (" + ", ".join(opinion[:4]) + ")")
+    if "!" in (text or ""):
+        problems.append("the summary uses an exclamation mark")
+    return problems
+
+
+# Number words above ten. A summary that spells one out cannot be checked.
+_NUMBER_WORDS = re.compile(
+    r"\b(?:eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|"
+    r"twenty|thirty|forty|fourty|fifty|sixty|seventy|eighty|ninety|"
+    r"hundreds?|thousands?|millions?|billions?|dozens?)\b",
+    re.IGNORECASE,
+)
+
+
+def spelled_numbers(text: str) -> list[str]:
+    """Spelled-out numbers above ten, such as "forty-nine" or "nine thousand"."""
+    return [match.group(0) for match in _NUMBER_WORDS.finditer(text or "")]
 
 
 # A summary longer than this, or one that restates more than one figure the
@@ -418,7 +645,9 @@ def brevity_problems(text: str, result: dict) -> list[str]:
         seen.append(words)
     shown = displayed_numbers(result)
     repeated = sorted({number for number in _numbers_in_text(text or "") if number in shown})
-    if len(repeated) > BREVITY_SHOWN_FIGURES:
+    # A comparison may give both values of the one gap it is about.
+    allowed = BREVITY_SHOWN_FIGURES * (2 if len(result.get("slices") or []) == 2 else 1)
+    if len(repeated) > allowed:
         listed = ", ".join(f"{number:,}" for number in repeated[:4])
         problems.append(f"the summary restates {len(repeated)} figures already in the side panel or chart ({listed})")
     return problems
@@ -461,13 +690,18 @@ def displayed_numbers(result: dict) -> set[int]:
 
 
 def check_summary(text: str, result: dict) -> list[str]:
+    from pipeline.chat import split_sentences
+
     problems = []
     lowered = text.lower()
-    refused = any(phrase in lowered for phrase in REFUSAL)
     support = result.get("support")
     mentions = result.get("basis") == "mentions"
-    if support == "insufficient" and not refused:
-        problems.append("the slice is insufficient, but the summary does not say so")
+    first = (split_sentences(text) or [""])[0].lower()
+    if (support == "insufficient" or result.get("refusal")) and not any(phrase in first for phrase in REFUSAL):
+        problems.append("the question cannot be answered here, but the first sentence does not say so")
+    words = spelled_numbers(text)
+    if words:
+        problems.append(f"number written in words ({', '.join(words[:3])}) cannot be checked; write it as digits")
     if support == "enough" and not mentions and any(phrase in lowered for phrase in ("don't answer", "do not answer", "does not answer")):
         problems.append("the slice has enough comments, but the summary refuses the question")
     if mentions and support != "insufficient" and not any(word in lowered for word in MENTION_WORDS):

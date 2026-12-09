@@ -14,32 +14,35 @@ import urllib.error
 import urllib.request
 
 from pipeline.answer import answer
-from pipeline.check_accuracy import score_output
+from pipeline.check_accuracy import score_output, spelled_numbers
 from pipeline.corpus import QUESTION, Record
 from pipeline.hard_filter import normalize
 from pipeline.planner import can_replace, needs_plan, plan_question
 
 SYSTEM = (
-    "You explain counted findings from one Northeastern survey item. "
-    "Separate passes already counted scope, stance, and reasons, and the reader sees those counts "
-    "in a side panel and a chart beside your text. "
-    "Write one short paragraph of 2 or 3 sentences for a university reader. "
-    "Answer the question the reader asked, in its own terms, in the first sentence. "
-    "Do not repeat figures the reader can already see in the side panel or chart: no comment counts, "
-    "no explanation counts, and no list of percentages. "
-    "Use a figure only when it adds something the panel and chart do not show, such as the gap written in a Compare finding, "
-    "or when the question asks for that exact number, and then use at most one. "
-    "End with one thing worth noticing: a gap, a caveat, or a surprise. "
-    "Say each point once. Do not repeat or rephrase a sentence you already wrote. "
-    "Do not open with filler such as 'Based on the findings'. "
+    "You write a short brief for a university leader about one Northeastern survey item. "
+    "Code has already counted the comments; the reader sees those counts in a side panel and a chart beside your text. "
+    "Write one paragraph of 2 or 3 full sentences in plain, professional English that anyone can follow. "
+    "If the packet has a refusal, begin with that sentence word for word. Then write at most one more sentence, "
+    "and only about what the note or the Mentions finding says is available. Do not rank reasons after a refusal. "
+    "Otherwise, answer the question the reader asked, in its own terms, in the first sentence. "
+    "Do not repeat figures the reader can already see in the side panel or chart: no comment counts and no list of percentages. "
+    "Use a figure only when the question asks for it or when it shows a difference, and then give both values, "
+    "as in 'Graduate students were less likely to say yes than undergraduates: 49% vs 75%.' "
+    "Explain differences in everyday words, such as 'came up about as often', 'more often', or 'less likely'. "
+    "Write every number as digits, with a comma for thousands, such as 9,931. Never spell a number out in words, "
+    "even at the start of a sentence; rephrase the sentence instead. "
     "Use only numbers that appear in the findings. "
+    "Do not use statistics words: points, percentage points, share, slice, stance, support, explanations, short labels, "
+    "respondents, n=, or distribution. Say students or comments instead; in the findings, explanations means comments that give a reason. "
+    "Do not give opinions or judgments: never write surprising, notably, interestingly, remarkably, or it is worth noting. "
+    "Do not claim anything that is not a counted figure in the findings. Do not describe what some students believe "
+    "from the quotations; the quotations are shown separately. "
     "When the findings compare two groups, name both groups. "
     "When basis is mentions, the first sentence must say how many comments mention the topic, using the word mention. "
-    "If the note says the survey does not count the topic, say that averages, salaries, or rates outside the findings cannot be given. "
     "If the packet has a note, follow it. "
-    "If support is insufficient, write one or two sentences: say the comments do not answer the question, then what the note says. Do not rank reasons. "
-    "Do not invent themes, percentages, or quotations. Quotations are shown separately. "
-    "Do not use bullet points or headings."
+    "Say each point once. Do not open with filler such as 'Based on the findings'. "
+    "No bullet points, headings, slang, or exclamation marks. Do not invent themes, percentages, or quotations."
 )
 
 # The summary is a paragraph of a few sentences. Anything longer is cut here,
@@ -91,9 +94,11 @@ def _reply(records: list[Record], message: str, settings: dict, result: dict) ->
     if not key:
         return _with_accuracy(_template(result), result, records, "Filtered counts")
     try:
-        text = tidy_summary(_complete(message, packet, settings))
-        if not text:
-            raise RuntimeError("The LLM response did not include a summary.")
+        text = _written_summary(message, packet, settings)
+    except SummaryRejected as exc:
+        grounded = _template(result)
+        note = f"The LLM summary was not used because {exc}. The counted headline is shown instead."
+        return _with_accuracy(grounded, result, records, "Filtered counts", note, rejected=True)
     except Exception as exc:  # noqa: BLE001 — one retry already ran inside _complete
         grounded = _template(result)
         reason = _short_error(exc)
@@ -108,6 +113,29 @@ def _reply(records: list[Record], message: str, settings: dict, result: dict) ->
         "dashboard": result.get("dashboard"),
     }
     return _with_accuracy(payload, result, records, "LLM")
+
+
+class SummaryRejected(Exception):
+    """The model answered, but twice in a form the checks cannot verify."""
+
+
+FIX_NUMBERS = (
+    "\n\nYour last summary wrote a number in words. Write it again with every number as digits, "
+    "such as 9,931, and rephrase any sentence that starts with a number."
+)
+
+
+def _written_summary(message: str, packet: dict, settings: dict) -> str:
+    """The model's paragraph, tidied. A number spelled out in words is retried once, then rejected."""
+    text = tidy_summary(_complete(message, packet, settings))
+    if text and not spelled_numbers(text):
+        return text
+    text = tidy_summary(_complete(message, packet, settings, extra=FIX_NUMBERS if text else ""))
+    if not text:
+        raise RuntimeError("The LLM response did not include a summary.")
+    if spelled_numbers(text):
+        raise SummaryRejected("it wrote a number in words twice")
+    return text
 
 
 def tidy_summary(text: str) -> str:
@@ -166,11 +194,15 @@ def _short_error(exc: Exception) -> str:
     return text
 
 
-def _with_accuracy(payload: dict, result: dict, records: list[Record], source_label: str, note: str = "") -> dict:
+def _with_accuracy(
+    payload: dict, result: dict, records: list[Record], source_label: str, note: str = "", rejected: bool = False
+) -> dict:
     accuracy = score_output(result, payload["text"], records)
     accuracy["source"] = source_label
     if note:
         accuracy["note"] = note
+    if rejected:
+        accuracy["rejected"] = True
     payload["accuracy"] = accuracy
     return payload
 
@@ -198,6 +230,8 @@ def _packet(result: dict) -> dict:
         packet["basis"] = result["basis"]
     if result.get("note"):
         packet["note"] = result["note"]
+    if result.get("refusal"):
+        packet["refusal"] = result["refusal"]
     chart = result.get("dashboard")
     if chart:
         packet["chart"] = {"title": chart.get("title"), "kind": chart.get("kind")}
@@ -491,8 +525,8 @@ def chat_title(question: str, answer: str, settings: dict) -> str | None:
     return _tidy_title(text)
 
 
-def _complete(message: str, packet: dict, settings: dict) -> str:
-    user = "Question:\n" + message + "\n\nPacket:\n" + json.dumps(packet, ensure_ascii=False)
+def _complete(message: str, packet: dict, settings: dict, extra: str = "") -> str:
+    user = "Question:\n" + message + "\n\nPacket:\n" + json.dumps(packet, ensure_ascii=False) + extra
     return _ask(SYSTEM, user, settings, max_tokens=300, timeout=180)
 
 

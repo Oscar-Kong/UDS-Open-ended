@@ -390,7 +390,7 @@ function dashboardTable(dashboard) {
 function statusLine(accuracy, modelName, source, dataset) {
   const answered = source === "model";
   const failed = !answered && Boolean(accuracy.note);
-  const state = answered ? "LLM answered" : failed ? "LLM did not respond" : "LLM off";
+  const state = answered ? "LLM answered" : accuracy.rejected ? "LLM summary not used" : failed ? "LLM did not respond" : "LLM off";
   const checks = accuracy.ok ? "checks passed" : "a check failed";
   const box = document.createElement("details");
   box.className = `status${answered ? "" : " is-off"}${accuracy.ok ? "" : " is-bad"}`;
