@@ -16,7 +16,7 @@ import urllib.request
 
 from pipeline.answer import answer
 from pipeline.check_accuracy import score_output, spelled_numbers
-from pipeline.corpus import QUESTION, Record
+from pipeline.corpus import Record, survey_question
 from pipeline.hard_filter import normalize
 from pipeline.planner import can_replace, needs_plan, plan_question
 
@@ -296,7 +296,7 @@ def _template(result: dict) -> dict:
 
 def _packet(result: dict) -> dict:
     packet = {
-        "survey_question": QUESTION,
+        "survey_question": survey_question(),
         "support": result.get("support"),
         "scope": result.get("scope"),
         "findings": result.get("findings") or [],
