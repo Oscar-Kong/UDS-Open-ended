@@ -604,10 +604,13 @@ def _theme_fallback(headline: str, piece: dict) -> list[str]:
                 tail += " and " + behind[1]["label"].lower()
             sentences.append(f"{_cap(tail)} {'are' if len(behind) > 1 else 'is'} the next most common, well behind it.")
     yes = _public_yes(piece)
+    stance = piece.get("stance") or {}
     if yes > 50:
         sentences.append("Most of these students opened their comment with yes.")
-    elif 0 < yes < 50:
+    elif stance.get("no", 0) > stance.get("yes", 0):
         sentences.append("More of these students opened their comment with no than yes.")
+    elif stance.get("yes", 0) > stance.get("no", 0):
+        sentences.append("More of these students opened their comment with yes than no.")
     if len(sentences) < 2:
         sentences.append("The comments do not point to one clear reason beyond this.")
     return sentences
@@ -2000,6 +2003,8 @@ def _public_slice(piece: dict, quotes: list[Record], focus_ids: set[str] | None)
         "stance": piece["stance"],
         "themes": themes,
         "quotes": [_quote_public(record) for record in quotes],
+        # Ids of every comment in the slice, so a checker can tell a quotation belongs to it.
+        "members": frozenset(record.id for record in piece["records"]),
     }
 
 

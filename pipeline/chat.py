@@ -104,11 +104,13 @@ def _reply(records: list[Record], message: str, settings: dict, result: dict) ->
     if not key:
         return _with_accuracy(_template(result), result, records, "Filtered counts")
     try:
-        text = _written_summary(message, packet, settings)
+        text = _written_summary(message, packet, settings, result, records)
     except SummaryRejected as exc:
         grounded = _template(result)
-        note = f"The LLM summary was not used because {exc}. The counted headline is shown instead."
-        return _with_accuracy(grounded, result, records, "Filtered counts", note, rejected=True)
+        note = f"The LLM summary was not used because {exc}. The counted summary is shown instead."
+        outcome = _with_accuracy(grounded, result, records, "Filtered counts", note, rejected=True)
+        outcome["accuracy"]["failed_check"] = exc.check
+        return outcome
     except Exception as exc:  # noqa: BLE001 — one retry already ran inside _complete
         grounded = _template(result)
         reason = failure_reason(exc, settings)
@@ -128,24 +130,54 @@ def _reply(records: list[Record], message: str, settings: dict, result: dict) ->
 class SummaryRejected(Exception):
     """The model answered, but twice in a form the checks cannot verify."""
 
+    def __init__(self, reason: str, check: str = "Numbers"):
+        super().__init__(reason)
+        self.check = check
+
 
 FIX_NUMBERS = (
     "\n\nYour last summary wrote a number in words. Write it again with every number as digits, "
     "such as 9,931, and rephrase any sentence that starts with a number."
 )
 
+FIX_CHECK = (
+    "\n\nYour last summary failed the {check} check: {detail} "
+    "Write it again using only the figures, groups, and reasons in the packet, "
+    "and make every comparison word match the numbers."
+)
 
-def _written_summary(message: str, packet: dict, settings: dict) -> str:
-    """The model's paragraph, tidied. A number spelled out in words is retried once, then rejected."""
+
+def _written_summary(message: str, packet: dict, settings: dict, result: dict | None = None, records=None) -> str:
+    """The model's paragraph, tidied. A summary that fails a check is retried once with the
+    reason, then rejected so the counted summary is shown instead."""
     text = tidy_summary(_complete(message, packet, settings))
-    if text and not spelled_numbers(text):
+    failed = _failed_check(text, result, records)
+    if text and not failed:
         return text
-    text = tidy_summary(_complete(message, packet, settings, extra=FIX_NUMBERS if text else ""))
+    extra = (FIX_NUMBERS if spelled_numbers(text) else FIX_CHECK.format(check=failed[0], detail=failed[1])) if text else ""
+    text = tidy_summary(_complete(message, packet, settings, extra=extra))
     if not text:
         raise RuntimeError("The LLM response did not include a summary.")
     if spelled_numbers(text):
         raise SummaryRejected("it wrote a number in words twice")
+    failed = _failed_check(text, result, records)
+    if failed:
+        raise SummaryRejected(f"it failed the {failed[0]} check twice ({failed[1].rstrip('.')})", failed[0])
     return text
+
+
+def _failed_check(text: str, result: dict | None, records) -> tuple[str, str] | None:
+    """The first hard check the summary fails, as (label, detail), or None."""
+    if not text:
+        return None
+    if spelled_numbers(text):
+        return ("Numbers", "a number is written in words")
+    if result is None or records is None:
+        return None
+    for check in score_output(result, text, records)["checks"]:
+        if not check["ok"]:
+            return (check["label"], check["detail"])
+    return None
 
 
 def tidy_summary(text: str) -> str:

@@ -394,7 +394,7 @@ SUMMARY_CASES = [
         "id": "short-answer",
         "question": "What is the main reason students feel they have an advantage?",
         "text": "Co-op is the advantage students explain most often, well ahead of any other reason. "
-        "Few comments credit faculty or courses, which is worth checking before drawing conclusions about teaching.",
+        "Work experience and the alumni network come up far less often, so co-op is the place to look first.",
         "ok": True,
         "brevity": False,
     },
@@ -566,6 +566,83 @@ SUMMARY_CASES = [
         "text": "Co-op leads, and 123,456 students say so.",
         "ok": False,
     },
+
+    # Step 4b grounding: figures, names, and claims must match the packet.
+    {
+        "id": "grounded-compare-good",
+        "question": "How do CPS and CAMD students differ?",
+        "text": "CPS students were less likely to say yes than CAMD students: {yes_a}% vs {yes_b}%. "
+        "Both groups most often name co-op and internships.",
+        "ok": True,
+    },
+    {
+        "id": "grounded-reason-good",
+        "question": "What is the main reason students feel they have an advantage?",
+        "text": "Co-op and internships is the leading reason students give. "
+        "Work experience and the alumni network come up far less often.",
+        "ok": True,
+    },
+    {
+        "id": "grounded-year-good",
+        "question": "What did students say by the year 2024?",
+        "text": "In 2024, co-op was the reason students gave most often. "
+        "More of these students opened their comment with yes than no.",
+        "ok": True,
+    },
+    {
+        "id": "grounded-wrong-group",
+        "question": "How do CPS and CAMD students differ?",
+        "text": "Khoury students were less likely to say yes than CAMD students: {yes_a}% vs {yes_b}%.",
+        "ok": False,
+    },
+    {
+        "id": "grounded-wrong-direction",
+        "question": "How do CPS and CAMD students differ?",
+        "text": "CPS students were more likely to say yes than CAMD students: {yes_a}% vs {yes_b}%.",
+        "ok": False,
+    },
+    {
+        "id": "grounded-wrong-leading",
+        "question": "What is the main reason students feel they have an advantage?",
+        "text": "The alumni network is the leading reason students give.",
+        "ok": False,
+    },
+    {
+        "id": "grounded-wrong-most",
+        "question": "What did students say by the year 2024?",
+        "text": "In 2024, most students said no.",
+        "ok": False,
+    },
+    {
+        "id": "grounded-wrong-year",
+        "question": "What did students say by the year 2024?",
+        "text": "In 2019, co-op was the reason students gave most often.",
+        "ok": False,
+    },
+    {
+        "id": "grounded-invented-single-digit",
+        "question": "What is the main reason students feel they have an advantage?",
+        "text": "Co-op and internships is the leading reason, named in 7 of every 10 comments.",
+        "ok": False,
+    },
+    {
+        "id": "grounded-count-as-percent",
+        "question": "How do CPS and CAMD students differ?",
+        "text": "CPS students were less likely to say yes than CAMD students: 522% vs {yes_b}%.",
+        "ok": False,
+    },
+    {
+        "id": "grounded-quote-id-as-figure",
+        "question": "What is the main reason students feel they have an advantage?",
+        "text": "Co-op and internships is the leading reason, and {quote_id} students say so.",
+        "ok": False,
+    },
+    {
+        "id": "grounded-word-count-as-figure",
+        "question": "What is the main reason students feel they have an advantage?",
+        "text": "Co-op and internships is the leading reason, and {quote_words} students say so.",
+        "ok": False,
+    },
 ]
 
 
@@ -602,7 +679,89 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("connections", _connections()))
     outcomes.append(("history-edit", _history_edit()))
     outcomes.append(("quote-retrieval", _quote_retrieval(records)))
+    outcomes.append(("quote-outside-slice", _quote_outside_slice(records)))
+    outcomes.append(("grounding-retry", _grounding_retry(records)))
+    outcomes.append(("grounded-fallbacks", _grounded_fallbacks(records)))
     return outcomes
+
+
+def _quote_outside_slice(records) -> list[str]:
+    """A quotation that exists in the file but belongs to the other group fails Quotations."""
+    result = answer(records, "How do CPS and CAMD students differ?")
+    first, second = result["slices"]
+    swapped = {**result, "slices": [{**first, "quotes": second["quotes"]}, {**second, "quotes": first["quotes"]}]}
+    problems = []
+    if not quote_slice_problems(swapped):
+        problems.append("a CAMD quotation shown for CPS was not caught")
+    if quote_slice_problems(result):
+        problems.append(f"the real quotations were flagged: {quote_slice_problems(result)}")
+    scored = score_output(swapped, "CPS and CAMD students differ.", records)
+    if next(check for check in scored["checks"] if check["label"] == "Quotations")["ok"]:
+        problems.append("the Quotations check passed a quotation from the other slice")
+    return problems
+
+
+def _grounding_retry(records) -> list[str]:
+    """A summary that fails a check is retried once with the reason; a second failure shows
+    the counted summary and names the failed check under Details."""
+    import pipeline.chat as chat
+    from pipeline.chat import tidy_summary
+
+    question = "How do CPS and CAMD students differ?"
+    result = answer(records, question)
+    wrong = "CPS students were more likely to say yes than CAMD students."
+    right = "CPS students were less likely to say yes than CAMD students."
+    calls: list[str] = []
+    original = chat._complete
+    problems = []
+    try:
+        replies = iter([wrong, right])
+        chat._complete = lambda message, packet, settings, extra="": (calls.append(extra), next(replies))[1]
+        outcome = chat._reply(records, question, {"api_key": "test"}, result)
+        if outcome.get("source") != "model" or outcome.get("text") != right:
+            problems.append(f"the retried summary was not used: {outcome.get('text')!r}")
+        if len(calls) != 2 or "Claims check" not in calls[1]:
+            problems.append(f"the retry did not give the failed check: {calls[-1:]!r}")
+        calls.clear()
+        chat._complete = lambda message, packet, settings, extra="": (calls.append(extra), wrong)[1]
+        outcome = chat._reply(records, question, {"api_key": "test"}, result)
+        accuracy = outcome.get("accuracy") or {}
+        if len(calls) != 2:
+            problems.append(f"{len(calls)} model calls, expected 2")
+        if outcome.get("source") != "filter" or not accuracy.get("rejected"):
+            problems.append("two failed summaries did not fall back to the counted summary")
+        if outcome.get("text") != tidy_summary(result.get("summary") or result.get("headline") or ""):
+            problems.append("the fallback text is not the counted summary")
+        if accuracy.get("failed_check") != "Claims" or "Claims check" not in (accuracy.get("note") or ""):
+            problems.append(f"Details does not name the failed check: {accuracy.get('note')!r}")
+        if not accuracy.get("ok"):
+            problems.append("the counted summary shown instead fails a check")
+    finally:
+        chat._complete = original
+    return problems
+
+
+def _grounded_fallbacks(records) -> list[str]:
+    """Every counted summary in the test questions passes the stricter checks."""
+    from pipeline.chat import _dashboard, _findings, _template
+
+    questions = []
+    for case in CASES + WORDING_CASES + BREAKDOWN_CASES + CHART_CASES + SUMMARY_CASES:
+        question = case.get("question") if isinstance(case, dict) else case[0]
+        if question and question not in questions:
+            questions.append(question)
+    questions += [question for question, _ in RETRIEVAL_CASES if question not in questions]
+    problems = []
+    for question in questions:
+        result = answer(records, question)
+        if result.get("error"):
+            continue
+        result = {**result, "findings": _findings(result), "dashboard": _dashboard(result)}
+        text = _template(result)["text"]
+        found = [item for items in grounding_problems(text, result).values() for item in items]
+        found += quote_slice_problems(result)
+        problems.extend(f"{question!r}: {item}" for item in found)
+    return problems
 
 
 # Fixed questions and the quote ids BM25 retrieval should return, in order.
@@ -912,6 +1071,8 @@ def _case_values(result: dict) -> dict:
         "coop_b": coop(1),
         "yes_a": _yes_pct(pieces[0]) if pieces[0] else 0,
         "yes_b": _yes_pct(pieces[1]) if len(pieces) > 1 else 0,
+        "quote_id": next((quote["id"] for item in pieces for quote in item.get("quotes") or []), 0),
+        "quote_words": next((quote["words"] for item in pieces for quote in item.get("quotes") or []), 0),
         **_breakdown_values(result),
     }
 
@@ -1409,9 +1570,9 @@ def score_output(result: dict, text: str, records) -> dict:
     by_id = {record.id: record for record in records}
     quotes = [quote for piece in result.get("slices") or [] for quote in piece.get("quotes") or []]
     quote_problems = check_packet(result, by_id, {"quotes": None})
-    quote_problems = [item for item in quote_problems if item.startswith("quote")]
+    quote_problems = [item for item in quote_problems if item.startswith("quote")] + quote_slice_problems(result)
     if quotes and not quote_problems:
-        quotations = {"ok": True, "label": "Quotations", "detail": "Each quotation matches an explanation in the file."}
+        quotations = {"ok": True, "label": "Quotations", "detail": "Each quotation is an explanation from this slice, shown word for word."}
     elif quote_problems:
         quotations = {"ok": False, "label": "Quotations", "detail": quote_problems[0][:1].upper() + quote_problems[0][1:] + "."}
     else:
@@ -1423,7 +1584,7 @@ def score_output(result: dict, text: str, records) -> dict:
     if number_problems:
         numbers = {"ok": False, "label": "Numbers", "detail": number_problems[0][:1].upper() + number_problems[0][1:] + "."}
     else:
-        numbers = {"ok": True, "label": "Numbers", "detail": "Every number in the summary is in the filtered counts."}
+        numbers = {"ok": True, "label": "Numbers", "detail": "Every number in the summary is a counted figure in the packet, as a count or a percent."}
 
     slice_problems = [
         item for item in check_summary(text, result) if not item.startswith("number") and "quotation" not in item
@@ -1435,7 +1596,18 @@ def score_output(result: dict, text: str, records) -> dict:
     else:
         fit = {"ok": True, "label": "Slice", "detail": "The summary does not refuse a slice that has enough comments."}
 
-    checks = [numbers, quotations, fit]
+    named = name_problems(text, result)
+    if named:
+        names = {"ok": False, "label": "Names", "detail": named[0][:1].upper() + named[0][1:] + "."}
+    else:
+        names = {"ok": True, "label": "Names", "detail": "Every group, year, and reason the summary names is in the packet."}
+    claimed = breakdown_summary_problems(text, result) + claim_problems(text, result)
+    if claimed:
+        claims = {"ok": False, "label": "Claims", "detail": claimed[0][:1].upper() + claimed[0][1:] + "."}
+    else:
+        claims = {"ok": True, "label": "Claims", "detail": "Most, leading, highest, lowest, and higher or lower match the counts."}
+
+    checks = [numbers, names, claims, quotations, fit]
     ok = all(item["ok"] for item in checks)
     notes = brevity_problems(text, result)
     if notes:
@@ -1586,21 +1758,7 @@ def check_summary(text: str, result: dict) -> list[str]:
     if mentions and support != "insufficient" and not any(word in lowered for word in MENTION_WORDS):
         problems.append("the figures are comments that mention the topic, but the summary does not say so")
 
-    allowed = _numbers(result)
-    for blob in [result.get("headline"), *(result.get("paragraphs") or [])]:
-        allowed.update(_numbers_in_text(blob or ""))
-    for block in result.get("findings") or []:
-        for line in block.get("lines") or []:
-            allowed.update(_numbers_in_text(line))
-    allowed.update(_numbers_in_text(str(result.get("scope") or "")))
-    allowed.update(_numbers_in_text(str(result.get("note") or "")))
-    for piece in result.get("slices") or []:
-        allowed.update(_numbers_in_text(str(piece.get("label") or "")))
-    for number in _numbers_in_text(text):
-        if number not in allowed:
-            problems.append(f"number {number:,} is not in the packet")
-
-    problems.extend(breakdown_summary_problems(text, result))
+    problems.extend(figure_problems(text, result))
 
     quotes = [quote.get("text") or "" for piece in result.get("slices") or [] for quote in piece.get("quotes") or []]
     for span in re.findall(r"[\"“](.{24,}?)[\"”]", text):
@@ -1654,6 +1812,299 @@ def _numbers_in_text(text: str) -> list[int]:
         raw = match.group().replace(",", "").rstrip("%")
         values.append(int(raw))
     return values
+
+
+# ---- Grounding checks (step 4b) -------------------------------------------
+# The summary may only use figures, names, and claims the packet supports.
+
+_FIGURE = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(\s*%|\s*percent\b)?")
+_COUNT_NOUNS = r"\s+(?:comments?|students?|explanations?|people|respondents?|graduates?|groups?|reasons?)\b"
+# Theme cues a summary may use for a reason. Generic phrases ("the same as",
+# "international", "location") are left out: they are ordinary prose.
+_REASON_CUES = {
+    "coop": r"\bco ?ops?\b|\bintern(?:s|ships?)?\b",
+    "experience": r"\bwork experience\b|\breal world\b|\bhands on\b|\bindustry experience\b|\bpractical experience\b",
+    "network": r"\bnetwork(?:s|ing)?\b|\balumni\b",
+    "reputation": r"\breputation\b|\bprestig\w*\b|\bname recognition\b|\bbrand\b",
+    "career": r"\bresumes?\b|\brecruit\w*\b|\bcareer services\b|\bhiring\b",
+    "parity": r"\bno real (?:advantage|difference)\b|\bno advantage\b|\bno difference\b",
+    "cost": r"\bcost\b|\btuition\b|\bexpensive\b|\bdebt\b|\bstress\b|\bburnout\b",
+    "faculty": r"\bfaculty\b|\bprofessors?\b|\bcourses?\b|\bcoursework\b|\bcurriculum\b",
+}
+_LEAD_WORDS = r"\b(?:leading|most common|most commonly|most often|most cited|most frequent|top reason|main reason|biggest reason|primary reason|chief reason)\b"
+_MORE = r"\b(?:more likely|higher|more|greater)\b"
+_LESS = r"\b(?:less likely|lower|fewer|less|smaller)\b"
+
+
+def _packet_texts(result: dict) -> list[str]:
+    """What the writer is given that carries figures: counted lines, notes, scope, and labels."""
+    texts = [str(result.get(key) or "") for key in ("scope", "note", "refusal")]
+    for block in result.get("findings") or []:
+        texts.append(str(block.get("label") or ""))
+        texts.extend(str(line) for line in block.get("lines") or [])
+    for piece in result.get("slices") or []:
+        texts.append(str(piece.get("label") or ""))
+    chart = result.get("dashboard") or {}
+    texts.append(str(chart.get("title") or ""))
+    return [text for text in texts if text]
+
+
+def _figures(text: str) -> list[tuple[str, int, str]]:
+    """Each number as (kind, value, as written): kind is percent, year, or count."""
+    found = []
+    for match in _FIGURE.finditer(text):
+        raw = match.group(1)
+        value = int(raw.replace(",", ""))
+        if match.group(2):
+            kind = "percent"
+        elif re.fullmatch(r"20\d\d", raw) and 2000 <= value <= 2099 and not re.match(_COUNT_NOUNS, text[match.end():]):
+            kind = "year"
+        else:
+            kind = "count"
+        found.append((kind, value, match.group(0).strip()))
+    return found
+
+
+def packet_figures(result: dict) -> dict[str, set[int]]:
+    allowed: dict[str, set[int]] = {"percent": set(), "count": set(), "year": set()}
+    for text in _packet_texts(result):
+        for kind, value, _ in _figures(text):
+            allowed[kind].add(value)
+    return allowed
+
+
+def figure_problems(text: str, result: dict) -> list[str]:
+    allowed = packet_figures(result)
+    problems = []
+    for kind, value, written in _figures(text):
+        if value in allowed[kind]:
+            continue
+        if kind == "count" and value in allowed["percent"]:
+            problems.append(f"number {written} is a percent in the packet, not a count")
+        elif kind == "percent" and value in allowed["count"]:
+            problems.append(f"number {written} is a count in the packet, not a percent")
+        elif kind == "year":
+            problems.append(f"number {written} is a year that is not in the packet")
+        else:
+            problems.append(f"number {written} is not in the packet")
+    return problems
+
+
+def _entities(text: str) -> list[tuple[int, tuple[str, str]]]:
+    """Colleges, levels, campuses, years, and reasons named in a text, with their positions."""
+    from pipeline.answer import CAMPUSES, COLLEGES, _alias_at, _fold_marks, _short
+    from pipeline.hard_filter import normalize
+
+    folded = normalize(_fold_marks(text))
+    found: list[tuple[int, tuple[str, str]]] = []
+    for name, aliases in COLLEGES:
+        if name == "School of Law":
+            continue
+        short = normalize(_fold_marks(_short(name)))
+        options = list(aliases) + [short, normalize(_fold_marks(name))]
+        for alias in set(options):
+            if alias == "science":
+                pattern = r"(?<!computer )(?<!health )(?<!social )\bscience\b(?! students)?"
+                spots = [match.start() for match in re.finditer(pattern, folded)]
+            else:
+                spots = [m.start() for m in re.finditer((r"\b" if " " not in alias else "") + re.escape(alias) + (r"\b" if " " not in alias else ""), folded)]
+            found.extend((at, ("college", name)) for at in spots)
+    for label, alias in CAMPUSES:
+        found.extend((m.start(), ("campus", label)) for m in re.finditer(rf"\b{re.escape(alias)}\b", folded))
+    for pattern, level in (
+        (r"\bundergrad\w*", "undergraduate"),
+        (r"(?<!under)\bgrad(?:uate)?s?\b(?! (?:of|in) 20)|\bgraduate students\b|\bmasters?\b", "graduate"),
+        (r"\blaw\b(?! (?:firms?|degree))", "law"),
+    ):
+        found.extend((m.start(), ("level", level)) for m in re.finditer(pattern, folded))
+    found.extend((m.start(), ("year", m.group())) for m in re.finditer(r"\b20\d\d\b", folded))
+    for theme_id, pattern in _REASON_CUES.items():
+        found.extend((m.start(), ("reason", theme_id)) for m in re.finditer(pattern, folded))
+    unique = {}
+    for at, entity in found:
+        unique.setdefault((at, entity), (at, entity))
+    return sorted(unique.values())
+
+
+def _packet_reasons(result: dict) -> set[str]:
+    from pipeline.answer import THEMES
+
+    labels = {label.lower(): theme_id for theme_id, label, _ in THEMES}
+    text = " ".join(_packet_texts(result)).lower()
+    return {theme_id for label, theme_id in labels.items() if label in text}
+
+
+def name_problems(text: str, result: dict) -> list[str]:
+    """A college, level, campus, year, or reason named in the summary must be in the packet."""
+    packet = " ".join(_packet_texts(result))
+    known = {entity for _, entity in _entities(packet)} | {("reason", theme) for theme in _packet_reasons(result)}
+    years = {str(year) for year in packet_figures(result)["year"]}
+    problems = []
+    for _, (kind, value) in _entities(text):
+        if kind == "year":
+            if value not in years:
+                problems.append(f"the summary names {value}, which is not in the packet")
+            continue
+        if (kind, value) in known:
+            continue
+        if kind == "level" and ("college", "School of Law") in known and value == "law":
+            continue
+        label = value if kind != "reason" else _reason_label(value)
+        message = f"the summary names the {kind} {label}, which is not in the packet"
+        if message not in problems:
+            problems.append(message)
+    return problems
+
+
+def _reason_label(theme_id: str) -> str:
+    from pipeline.answer import THEMES
+
+    return next((label for key, label, _ in THEMES if key == theme_id), theme_id)
+
+
+def _slice_entities(result: dict) -> list[set[tuple[str, str]]]:
+    return [
+        {entity for _, entity in _entities(str(piece.get("label") or "")) if entity[0] != "reason"}
+        for piece in result.get("slices") or []
+    ]
+
+
+def _slice_values(piece: dict) -> dict[str, int]:
+    stance = piece.get("stance") or {}
+    clear = sum(stance.get(name, 0) for name in ("yes", "no", "mixed", "unsure"))
+    values = {
+        "yes": round(100 * stance.get("yes", 0) / clear) if clear else None,
+        "no": round(100 * stance.get("no", 0) / clear) if clear else None,
+    }
+    for theme in piece.get("themes") or []:
+        values[theme["id"]] = theme.get("share")
+    return values
+
+
+def _slice_lead(piece: dict) -> str | None:
+    themes = [theme for theme in piece.get("themes") or [] if theme.get("explanations", 0) > 0]
+    if not themes:
+        return None
+    return max(themes, key=lambda theme: theme["explanations"])["id"]
+
+
+def claim_problems(text: str, result: dict) -> list[str]:
+    """Most, leading, highest, lowest, and comparison words must match the counted numbers."""
+    from pipeline.answer import _fold_marks
+    from pipeline.chat import split_sentences
+    from pipeline.hard_filter import normalize
+
+    if result.get("support") == "insufficient":
+        return []
+    slices = result.get("slices") or []
+    groups = _slice_entities(result)
+    values = [_slice_values(piece) for piece in slices]
+    leads = [_slice_lead(piece) for piece in slices]
+    breakdown = result.get("breakdown") or {}
+    row_leads = {row.get("lead_id") for row in breakdown.get("rows") or [] if row.get("lead_id")}
+    problems = []
+    for sentence in split_sentences(text):
+        folded = normalize(_fold_marks(sentence))
+        entities = _entities(sentence)
+        named = [index for index, group in enumerate(groups) if group and any(entity in group for _, entity in entities)]
+        reasons = [value for _, (kind, value) in entities if kind == "reason"]
+
+        # A reason called leading or most common has to lead the slice it names.
+        # "The next most common" is a runner-up, not the lead.
+        leading = re.sub(r"\b(?:next|second|third) most \w+", " ", folded)
+        if re.search(_LEAD_WORDS, leading) and reasons and result.get("basis") != "mentions":
+            reason = reasons[0]
+            if result.get("mode") == "breakdown":
+                allowed = set(leads) | row_leads
+                if reason not in allowed:
+                    problems.append(f"the summary calls {_reason_label(reason)} the leading reason, but it does not lead any group")
+            else:
+                targets = named or list(range(len(slices)))
+                for index in targets:
+                    if leads[index] and leads[index] != reason:
+                        group = slices[index].get("label") or "this slice"
+                        problems.append(
+                            f"the summary calls {_reason_label(reason)} the leading reason for {group}, but the leading reason is {_reason_label(leads[index])}"
+                        )
+
+        # "Most students say yes" needs more than half of the clear answers.
+        most = re.search(r"\b(?:most|majority of)\b(?:\s+\w+){0,4}?\s+(?:say|said|saying|answer(?:ed)?|opened their comments? with)\s+(yes|no)\b", folded)
+        if most and result.get("mode") != "breakdown":
+            side = most.group(1)
+            for index in named or list(range(len(slices))):
+                share = values[index].get(side)
+                if share is not None and share <= 50:
+                    group = slices[index].get("label") or "this slice"
+                    problems.append(f"the summary says most {group} comments say {side}, but {share}% do")
+
+        # "More opened with no than yes" has to match the slice's own split.
+        split = re.search(r"\bmore\b[^.]*?\b(yes|no) than (yes|no)\b", folded)
+        if split and split.group(1) != split.group(2) and result.get("mode") != "breakdown":
+            for index in named or list(range(len(slices))):
+                high, low = values[index].get(split.group(1)), values[index].get(split.group(2))
+                if high is not None and low is not None and high <= low:
+                    group = slices[index].get("label") or "this slice"
+                    problems.append(f"the summary says more {group} comments say {split.group(1)} than {split.group(2)}, but it is {high}% to {low}%")
+
+        # In a comparison, more/higher/rose must point the right way.
+        if result.get("mode") == "compare" and len(slices) == 2:
+            order = []
+            for _, entity in entities:
+                for index, group in enumerate(groups):
+                    if entity in group and index not in order:
+                        order.append(index)
+            more = [m.start() for m in re.finditer(_MORE, folded)]
+            less = [m.start() for m in re.finditer(_LESS, folded)]
+            if len(order) == 2 and len(more) + len(less) == 1:
+                metric = reasons[0] if reasons else ("yes" if re.search(r"\byes\b", folded) else "no" if re.search(r"\bsay no\b|\bsaid no\b", folded) else None)
+                first, second = order
+                left, right = values[first].get(metric), values[second].get(metric)
+                if metric and left is not None and right is not None and left != right:
+                    says_more = bool(more)
+                    if says_more != (left > right):
+                        word = "higher" if says_more else "lower"
+                        topic = f"saying {metric}" if metric in ("yes", "no") else _reason_label(metric)
+                        problems.append(
+                            f"the summary puts {slices[first]['label']} {word} than {slices[second]['label']} on {topic}, "
+                            f"but the figures are {left}% and {right}%"
+                        )
+        if result.get("mode") == "breakdown" and breakdown.get("by") != "year":
+            names = _group_names(breakdown.get("by"), breakdown)
+            shares = {row["label"]: row["yes_share"] for row in breakdown.get("rows") or [] if row.get("rank")}
+            mentions = []
+            for _, label in _mentions_in(folded, names):
+                if label in shares and label not in mentions:
+                    mentions.append(label)
+            more = re.findall(_MORE, folded)
+            less = re.findall(_LESS, folded)
+            if len(mentions) == 2 and len(more) + len(less) == 1 and re.search(r"\bthan\b", folded):
+                left, right = shares[mentions[0]], shares[mentions[1]]
+                if left != right and bool(more) != (left > right):
+                    problems.append(
+                        f"the summary says {mentions[0]} is {'higher' if more else 'lower'} than {mentions[1]}, but the yes figures are {left}% and {right}%"
+                    )
+    return problems
+
+
+def quote_slice_problems(result: dict) -> list[str]:
+    """Each quotation must come from the slice it is shown for, not just from the file."""
+    problems = []
+    for piece in result.get("slices") or []:
+        members = piece.get("members")
+        if members is None:
+            continue
+        for quote in piece.get("quotes") or []:
+            if quote.get("id") not in members:
+                problems.append(f"quote id {quote.get('id')} is not in the {piece.get('label') or 'slice'} slice")
+    return problems
+
+
+def grounding_problems(text: str, result: dict) -> dict[str, list[str]]:
+    return {
+        "Numbers": figure_problems(text, result),
+        "Names": name_problems(text, result),
+        "Claims": claim_problems(text, result),
+    }
 
 
 if __name__ == "__main__":
