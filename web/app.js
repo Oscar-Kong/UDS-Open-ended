@@ -78,7 +78,7 @@ message.addEventListener("keydown", (event) => {
 
 message.addEventListener("input", () => {
   message.style.height = "auto";
-  message.style.height = Math.min(message.scrollHeight, 160) + "px";
+  message.style.height = Math.min(message.scrollHeight, 164) + "px";
 });
 
 chatModel.addEventListener("change", () => {
