@@ -156,6 +156,9 @@ def _answer(
     # "By college / each year / per level / across campuses" is a breakdown. It is
     # read from the question text in both paths, so a plan cannot turn it back into
     # a "needs two groups" refusal. Real refusals still come first.
+    excluded = excluded_field(parsed["normalized"])
+    if excluded:
+        return _finish(_excluded_answer(records, spec, excluded), text, parsed, plan)
     qtype = PROFILE.get("question_type", "yes_no_explain")
     special = _question_type_answer(records, text, parsed, spec, qtype)
     if special is not None:
@@ -1943,6 +1946,48 @@ def _all_group(spec: dict) -> dict:
             spec["year_from"],
             spec["year_to"],
         ),
+    }
+
+
+# Fields no survey here records (or that a profile keeps out as "Not loaded"):
+# a question about them gets the precise reason, not "needs two named groups".
+_EXCLUDED_FIELDS = (
+    ("gender", r"\b(?:genders?|sex|sexes|women|woman|womens|men|mens|male|males|female|females|nonbinary|non binary)\b"),
+    ("race", r"\b(?:races?|racial)\b"),
+    ("ethnicity", r"\b(?:ethnicity|ethnicities|ethnic)\b"),
+)
+
+
+def excluded_field(normalized: str) -> str | None:
+    """The excluded field a question asks about, or None. A profile that allows
+    sensitive fields is not limited this way."""
+    if PROFILE.get("allow_sensitive_fields"):
+        return None
+    for field, pattern in _EXCLUDED_FIELDS:
+        if re.search(pattern, normalized):
+            return field
+    for column in PROFILE.get("sensitive_columns") or []:
+        name = normalize(str(column))
+        if name and re.search(rf"\b{re.escape(name)}s?\b", normalized):
+            return name
+    return None
+
+
+def _excluded_answer(records, spec: dict, field: str) -> dict:
+    group = _all_group(spec)
+    piece = _summarize(_apply(records, group), group["label"])
+    headline = f"This survey doesn't include {field} data, so I can't compare by {field}."
+    return {
+        "mode": "unsupported",
+        "support": "insufficient",
+        "headline": headline,
+        "summary": headline,
+        "refusal": headline,
+        "paragraphs": [],
+        "slices": [_public_slice(piece, [], None)],
+        "review_questions": [],
+        "scope": _scope(spec, [group]),
+        "note": f"The survey has no {field} field. Do not guess {field} from the comments.",
     }
 
 

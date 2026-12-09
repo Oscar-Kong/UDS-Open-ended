@@ -1776,6 +1776,14 @@ function renderSurveyMap(upload) {
 
 document.getElementById("survey-cancel").addEventListener("click", () => {
   surveyMap.hidden = true;
+  // The file is not kept once the mapping is cancelled.
+  if (surveyUpload) {
+    fetch("/api/survey", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "cancel", upload: surveyUpload.id }),
+    }).catch(() => {});
+  }
   surveyUpload = null;
   document.getElementById("survey-status").textContent = "";
 });

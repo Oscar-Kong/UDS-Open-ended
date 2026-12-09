@@ -132,6 +132,37 @@ def save(filename: str, data: bytes, folder: Path | None = None) -> dict:
     return {**meta, "table": (columns, rows)}
 
 
+def delete(upload_id: str, folder: Path | None = None) -> bool:
+    """Remove one upload's folder (its file and meta.json). True if it was there."""
+    target = (folder or UPLOADS_DIR) / _safe_id(upload_id)
+    if not target.is_dir():
+        return False
+    for child in target.iterdir():
+        if child.is_file():
+            child.unlink()
+    target.rmdir()
+    return True
+
+
+def prune(keep: set[str], max_age_hours: float = 24, folder: Path | None = None, now: float | None = None) -> list[str]:
+    """Delete upload folders older than max_age_hours that no saved survey uses. Returns the ids removed."""
+    import time
+
+    root = folder or UPLOADS_DIR
+    if not root.is_dir():
+        return []
+    now = time.time() if now is None else now
+    removed = []
+    for target in root.iterdir():
+        if not target.is_dir() or not re.fullmatch(r"[a-f0-9]{12}", target.name) or target.name in keep:
+            continue
+        stamp = max((child.stat().st_mtime for child in target.iterdir()), default=target.stat().st_mtime)
+        if now - stamp > max_age_hours * 3600:
+            delete(target.name, root)
+            removed.append(target.name)
+    return removed
+
+
 def open_upload(upload_id: str, folder: Path | None = None) -> tuple[dict, list[str], list[dict[str, str]]]:
     """(meta, columns, rows) for a stored upload."""
     target = (folder or UPLOADS_DIR) / _safe_id(upload_id)

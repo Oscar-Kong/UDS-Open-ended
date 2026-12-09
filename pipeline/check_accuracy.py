@@ -732,6 +732,8 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("theme-builder", _theme_builder_check()))
     outcomes.append(("profile-driven", _profile_driven_check()))
     outcomes.append(("survey-end-to-end", _survey_end_to_end()))
+    outcomes.append(("excluded-fields", _excluded_fields_check(records)))
+    outcomes.append(("upload-cleanup", _upload_cleanup_check()))
     outcomes.append(("brevity-range", _brevity_range(records)))
     outcomes.append(("history-source", _history_source()))
     outcomes.append(("model-used", _model_used()))
@@ -1466,7 +1468,7 @@ def _survey_end_to_end() -> list[str]:
                 if kind != chart:
                     problems.append(f"{question!r} chart is {kind}, expected {chart}")
                 problems += [f"{question!r}: {item}" for item in _hard_failures(out["accuracy"])]
-                if chart is None and not out["text"].startswith("I can't answer"):
+                if chart is None and not out["text"].startswith("This survey doesn't include gender data"):
                     problems.append(f"{question!r} did not refuse: {out['text'][:80]!r}")
                 if chart == "bars":
                     labels = {row["label"] for row in out["dashboard"]["rows"]}
@@ -1474,6 +1476,90 @@ def _survey_end_to_end() -> list[str]:
                         problems.append(f"theme answer shows unapproved themes {labels}")
         finally:
             profiles.activate(profiles.load(profiles.DEFAULT_ID))
+    return problems
+
+
+_EXCLUDED_QUESTIONS = (
+    ("How do women and men differ?", "gender"),
+    ("What do female students say?", "gender"),
+    ("Compare by gender", "gender"),
+    ("Do answers differ by sex?", "gender"),
+    ("What do male graduates say about co-op?", "gender"),
+    ("Compare by race", "race"),
+    ("How does ethnicity change the answers?", "ethnicity"),
+)
+
+
+def _excluded_fields_check(records) -> list[str]:
+    """Questions about gender, race, or ethnicity (or a column marked Not loaded) refuse with the
+    precise reason, on the UDS profile and on an upload with Gender and Ethnicity excluded."""
+    import tempfile
+
+    from pipeline import profiles
+    from pipeline.chat import reply
+
+    problems = []
+
+    def ask(label, rows, question, field):
+        out = reply(rows, question, {})
+        expected = f"This survey doesn't include {field} data, so I can't compare by {field}."
+        if out["text"] != expected:
+            problems.append(f"{label} {question!r}: {out['text'][:90]!r}")
+        if out.get("dashboard") or out.get("quotes"):
+            problems.append(f"{label} {question!r} still shows counts or quotations")
+        problems.extend(f"{label} {question!r}: {item}" for item in _hard_failures(out["accuracy"]))
+
+    for question, field in _EXCLUDED_QUESTIONS:
+        ask("UDS", records, question, field)
+    if answer(records, "What do students say about the mentors at their co-op?").get("mode") == "unsupported":
+        problems.append("an ordinary question was refused as an excluded field")
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            profile, housing, _ = _synthetic_survey("housing", "open", Path(folder))
+            profiles.activate(profile)
+            for question, field in _EXCLUDED_QUESTIONS[:3] + (("Compare by ethnicity", "ethnicity"),):
+                ask("Housing", housing, question, field)
+            # A Not loaded column with another name is refused by its own name.
+            profiles.activate({**profile, "sensitive_columns": ["Gender", "Ethnicity", "Pronouns"]})
+            ask("Housing", housing, "Compare by pronouns", "pronouns")
+        finally:
+            profiles.activate(profiles.load(profiles.DEFAULT_ID))
+    return problems
+
+
+def _upload_cleanup_check() -> list[str]:
+    """Cancel deletes the upload right away; at start, uploads older than a day that no
+    saved survey uses are deleted, and the rest are kept."""
+    import os
+    import tempfile
+    import time
+
+    from pipeline import uploads
+    from tests import synthetic
+
+    problems = []
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        data = synthetic.to_csv(synthetic.housing_rows(), synthetic.HOUSING_COLUMNS)
+        cancelled = uploads.save("housing.csv", data, root)["id"]
+        if not uploads.delete(cancelled, root) or (root / cancelled).exists():
+            problems.append("a cancelled upload's folder was not deleted")
+        old = uploads.save("advising.csv", synthetic.to_csv(synthetic.advising_rows(), synthetic.ADVISING_COLUMNS), root)["id"]
+        kept_old = uploads.save("dining.csv", synthetic.to_csv(synthetic.dining_rows(), synthetic.DINING_COLUMNS), root)["id"]
+        fresh = uploads.save("housing.csv", data, root)["id"]
+        stale = time.time() - 25 * 3600
+        for upload_id in (old, kept_old):
+            for child in (root / upload_id).iterdir():
+                os.utime(child, (stale, stale))
+        removed = uploads.prune({kept_old}, folder=root)
+        if removed != [old] or (root / old).exists():
+            problems.append(f"prune removed {removed}, expected only the old unused upload")
+        if not (root / kept_old).exists() or not (root / fresh).exists():
+            problems.append("prune removed an upload a saved survey uses, or one under a day old")
+    import app as app_module
+
+    if "uploads.prune(survey_uploads())" not in Path(app_module.__file__).read_text(encoding="utf-8"):
+        problems.append("the app does not prune old uploads at start")
     return problems
 
 

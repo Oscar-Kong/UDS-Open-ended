@@ -174,6 +174,8 @@ For UDS staff. No code or command line is needed once the app is running (see Se
 **What the messages mean**
 - **"…is empty", "…is a .pdf file", "…larger than the 50 MB limit", "…has no column of written comments"**: the file could not be used. Check the file and upload it again.
 - **"…looks like race, gender, ethnicity or sex…"**: that column is kept out of the app on purpose. Leave it as Not loaded.
+- **"This survey doesn't include gender data, so I can't compare by gender."**: the question asks about a column the survey does not have or that is kept out (gender, race, ethnicity, or a column marked Not loaded).
+- **Cancel** on the mapping screen deletes the uploaded file at once. A file uploaded but never confirmed is deleted after a day, the next time the app starts.
 - **"Themes aren't set up for this survey yet"**: no theme is approved. The app gives only the number of comments (and yes/no counts for a yes/no survey) until you approve themes in step 7.
 - **"This survey question isn't a yes/no question, so I can't count yes and no answers."**: you asked for yes/no counts on an open or rating survey.
 - **"I can't answer this from these comments because…"**: the survey does not hold what the question asks for (for example, a group that is not in the file, or a year outside it). The rest of the sentence says why.

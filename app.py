@@ -99,6 +99,28 @@ def saved_surveys() -> list[dict]:
     return found
 
 
+def survey_uploads() -> set[str]:
+    """Upload ids that a saved survey profile still uses."""
+    used = set()
+    for item in profiles.available():
+        if item["built_in"]:
+            continue
+        try:
+            upload_id = profiles.load(item["id"]).get("upload")
+        except profiles.ProfileError:
+            continue
+        if upload_id:
+            used.add(str(upload_id))
+    return used
+
+
+def cancel_upload(upload_id: str) -> dict:
+    """The mapping screen was cancelled: drop that upload unless a saved survey uses it."""
+    if upload_id in survey_uploads():
+        return {"deleted": False}
+    return {"deleted": uploads.delete(upload_id)}
+
+
 def _default_profile() -> None:
     if profiles.active()["id"] != profiles.DEFAULT_ID:
         profiles.activate(profiles.load(profiles.DEFAULT_ID))
@@ -200,6 +222,8 @@ def datasets_payload() -> dict:
     }
 
 
+# Uploads left behind (cancelled or abandoned mapping screens) go after a day.
+uploads.prune(survey_uploads())
 LIBRARY = Library()
 CHATS = ChatLog(DATA / "chats.json")
 EVALS = EvalStore(DATA / "evals.json")
@@ -990,6 +1014,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(create_survey(body))
                 elif action == "delete":
                     self._json(delete_survey(str(body.get("id") or "")))
+                elif action == "cancel":
+                    self._json(cancel_upload(str(body.get("upload") or "")))
                 else:
                     self._json({"error": "Unknown survey action."}, 400)
             except (OSError, ValueError) as exc:
