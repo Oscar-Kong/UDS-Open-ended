@@ -400,8 +400,10 @@ def _dashboard(result: dict) -> dict | None:
     """A chart or table for count, comparison, and reason questions. Refusals stay text."""
     mode = result.get("mode")
     support = result.get("support")
-    if support == "insufficient" or mode not in {"stance", "compare", "themes"}:
+    if support == "insufficient" or mode not in {"stance", "compare", "themes", "breakdown"}:
         return None
+    if mode == "breakdown":
+        return _breakdown_table(result.get("breakdown") or {})
     slices = result.get("slices") or []
     mentions = result.get("mentions") or {}
     if mode == "compare" and len(slices) >= 2:
@@ -501,6 +503,46 @@ def _compare_table(slices: list[dict], support: str, mentions: dict | None = Non
     if mentions and mentions.get("topic"):
         note += f" Each column is the comments that mention {mentions['topic']}."
     return {"kind": "table", "title": f"{columns[0]} and {columns[1]}", "note": note, "columns": columns, "rows": rows}
+
+
+def _breakdown_table(breakdown: dict) -> dict | None:
+    """One row per group. A group under the comment floor shows "Not enough comments" and no rank."""
+    rows = []
+    for row in breakdown.get("rows") or []:
+        if row.get("enough"):
+            share = row.get("yes_share")
+            values = [
+                str(row["rank"]) if row.get("rank") else "—",
+                f"{row['comments']:,}",
+                f"{row['yes']:,}",
+                f"{row['no']:,}",
+                f"{row['unsure']:,}",
+                f"{share}%" if share is not None else "—",
+                row.get("lead") or "—",
+            ]
+        else:
+            values = ["—", f"{row['comments']:,}", "—", "—", "—", "Not enough comments", "—"]
+        rows.append({"label": row["label"], "values": values})
+    if not rows:
+        return None
+    by = breakdown.get("by") or "group"
+    note = (
+        f"Yes share is among comments that open with a clear answer. "
+        f"Groups with fewer than {breakdown.get('min_comments', 20)} comments are not ranked."
+    )
+    if breakdown.get("caveat"):
+        note += " " + breakdown["caveat"]
+    if breakdown.get("missing"):
+        note += f" {breakdown['missing']:,} comments with no campus recorded are left out."
+    if breakdown.get("more"):
+        note += f" {breakdown['more']:,} more groups are not shown."
+    return {
+        "kind": "table",
+        "title": f"Yes and no by {by}",
+        "note": note,
+        "columns": ["Rank", "Comments", "Yes", "No", "Unsure", "Yes share", "Leading reason"],
+        "rows": rows,
+    }
 
 
 def _yes_cell(piece: dict) -> str:

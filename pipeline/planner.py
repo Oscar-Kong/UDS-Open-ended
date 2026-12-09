@@ -110,6 +110,8 @@ def needs_plan(question: str, result: dict, records=None) -> bool:
     word mentions, or left a word they could not place, such as "campus" or a typo."""
     if result.get("error"):
         return False
+    if result.get("mode") == "breakdown":
+        return False  # the rules read the grouping; a plan would only turn it back into a refusal
     if result.get("mode") == "unsupported":
         return result.get("note") != REFUSALS["outside_years"]
     if result.get("basis") == "mentions":

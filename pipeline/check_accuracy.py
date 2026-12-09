@@ -161,11 +161,13 @@ WORDING_CASES = [
         "basis": "mentions",
         "chart": "comments that mention salary",
     },
+    # Was refused as "needs two named groups" before breakdown mode (plan step 2a).
     {
         "question": "How do students compare by college?",
-        "support": "insufficient",
-        "chart": None,
-        "refusal": "I can't answer this from these comments because a comparison needs two named groups",
+        "support": "enough",
+        "mode": "breakdown",
+        "breakdown_by": "college",
+        "chart": "Yes and no by college",
     },
     {
         "question": "How do undergraduate and graduate students differ?",
@@ -241,6 +243,101 @@ WORDING_CASES = [
         "lead": "coop",
         "no_mentions": True,
         "read_as": [],
+    },
+]
+
+# Breakdown mode (plan step 2a): one row per group, counted by code.
+BREAKDOWN_CASES = [
+    {
+        "question": "give me yes and no count as per colleges",
+        "support": "enough",
+        "mode": "breakdown",
+        "breakdown_by": "college",
+        "rows": 9,
+        "few": 0,
+        "more": 0,
+        "chart": "Yes and no by college",
+        "quotes": True,
+    },
+    {
+        "question": "How has the yes share changed each year from 2016 to 2026?",
+        "support": "enough",
+        "mode": "breakdown",
+        "breakdown_by": "year",
+        "rows": 11,
+        "scope": "2016–2026 · by year",
+        "chart": "Yes and no by year",
+    },
+    {
+        "question": "What is the yes share by level?",
+        "support": "enough",
+        "mode": "breakdown",
+        "breakdown_by": "level",
+        "rows": 3,
+        "chart": "Yes and no by level",
+    },
+    {
+        "question": "What is the yes share by campus?",
+        "support": "enough",
+        "mode": "breakdown",
+        "breakdown_by": "campus",
+        "rows": 10,
+        "more": 3,
+        "few": 2,
+        "caveat": "Campus is unreliable before 2023.",
+        "missing": 14406,
+        "chart": "Yes and no by campus",
+    },
+    {
+        "question": "What is the yes share by college at the Seattle campus?",
+        "support": "enough",
+        "mode": "breakdown",
+        "breakdown_by": "college",
+        "rows": 5,
+        "few": 2,
+        "scope": "Seattle, WA · by college",
+    },
+    # A typo in the grouping word is read through the existing typo rules.
+    {
+        "question": "What is the yes share by colege?",
+        "mode": "breakdown",
+        "breakdown_by": "college",
+        "read_as": [("colege", "college")],
+    },
+    # Groups named in another grouping filter the rows; they are not a breakdown.
+    {
+        "question": "What do graduates of 2024 say?",
+        "not_breakdown": True,
+        "scope": "Graduates · 2024",
+    },
+    {
+        "question": "What do all graduates of 2024 say?",
+        "not_breakdown": True,
+    },
+    {
+        "question": "most cited benefit by graduate vs undergraduate",
+        "mode": "compare",
+        "not_breakdown": True,
+    },
+    {
+        "question": "What did students say by the year 2024?",
+        "not_breakdown": True,
+    },
+    # "from X to Y" and "between X and Y" are closed year ranges.
+    {
+        "question": "yes share each year between 2018 and 2020",
+        "mode": "breakdown",
+        "breakdown_by": "year",
+        "rows": 3,
+        "scope": "2018–2020 · by year",
+    },
+    {
+        "question": "What do students say from 2018 to 2020?",
+        "scope": "2018–2020",
+    },
+    {
+        "question": "What do students say between 2021 and 2019?",
+        "scope": "2019–2021",
     },
 ]
 
@@ -394,6 +491,7 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
                 if warned != case[name]:
                     problems.append(f"{name} note is {warned}, expected {case[name]}")
         outcomes.append((case["id"], problems))
+    outcomes.append(("breakdown-recount", _breakdown_recount(records)))
     outcomes.append(("headlines-plain", _headline_language(records)))
     outcomes.append(("spelled-retry", _spelled_retry(records)))
     outcomes.append(("failure-reasons", _failure_reasons()))
@@ -692,7 +790,7 @@ def main() -> int:
 
     records = load()
     by_id = {record.id: record for record in records}
-    cases = CASES + WORDING_CASES
+    cases = CASES + WORDING_CASES + BREAKDOWN_CASES
     if args.question:
         cases = [{"question": args.question, "quotes": None}]
 
@@ -763,6 +861,10 @@ def check_packet(result: dict, by_id: dict, case: dict) -> list[str]:
         problems.append(f"answered from comments that mention {(result.get('mentions') or {}).get('topic')!r}")
     if case.get("headline") and not (result.get("headline") or "").startswith(case["headline"]):
         problems.append(f"headline is {result.get('headline')!r}, expected it to start with {case['headline']!r}")
+    if case.get("not_breakdown") and result.get("mode") == "breakdown":
+        problems.append(f"read as a breakdown by {(result.get('breakdown') or {}).get('by')}")
+    if result.get("mode") == "breakdown":
+        problems.extend(_breakdown_problems(result, case))
     slices = result.get("slices") or []
     if case.get("slices") and len(slices) != case["slices"]:
         problems.append(f"{len(slices)} slices, expected {case['slices']}")
@@ -787,6 +889,73 @@ def check_packet(result: dict, by_id: dict, case: dict) -> list[str]:
         shown = str(quote.get("text") or "").rstrip("…").strip()
         if shown and not record.text.startswith(shown[:80]):
             problems.append(f"quote id {quote.get('id')} does not match the comment text")
+    return problems
+
+
+def _breakdown_problems(result: dict, case: dict) -> list[str]:
+    """Rules every breakdown keeps, plus the case's expected grouping and row counts."""
+    from pipeline.answer import BREAKDOWN_MAX_ROWS, BREAKDOWN_MIN_COMMENTS
+
+    problems = []
+    breakdown = result.get("breakdown") or {}
+    rows = breakdown.get("rows") or []
+    by = breakdown.get("by")
+    if case.get("breakdown_by") and by != case["breakdown_by"]:
+        problems.append(f"breakdown is by {by}, expected {case['breakdown_by']}")
+    if "rows" in case and len(rows) != case["rows"]:
+        problems.append(f"{len(rows)} breakdown rows, expected {case['rows']}")
+    for key in ("few", "more", "missing"):
+        if key in case and breakdown.get(key) != case[key]:
+            problems.append(f"breakdown {key} is {breakdown.get(key)}, expected {case[key]}")
+    if case.get("caveat") and case["caveat"] not in (result.get("note") or ""):
+        problems.append(f"note {result.get('note')!r} does not include {case['caveat']!r}")
+    if by != "year" and len(rows) > BREAKDOWN_MAX_ROWS:
+        problems.append(f"{len(rows)} rows, more than {BREAKDOWN_MAX_ROWS}")
+    if by == "campus" and any(row["label"] == "Not recorded" for row in rows):
+        problems.append("campus breakdown lists Not recorded as a campus")
+    for row in rows:
+        if row["comments"] < BREAKDOWN_MIN_COMMENTS:
+            if row["rank"] is not None or row["yes_share"] is not None or row["status"] != "not enough comments":
+                problems.append(f"{row['label']} has {row['comments']} comments but is ranked")
+        elif row["rank"] is None:
+            problems.append(f"{row['label']} has {row['comments']} comments but no rank")
+    ranks = sorted(row["rank"] for row in rows if row["rank"] is not None)
+    if ranks != list(range(1, len(ranks) + 1)):
+        problems.append(f"ranks are {ranks}, expected 1 to {len(ranks)}")
+    by_rank = sorted((row for row in rows if row["rank"] is not None), key=lambda row: row["rank"])
+    if any(a["yes_share"] < b["yes_share"] for a, b in zip(by_rank, by_rank[1:])):
+        problems.append("ranks do not follow the yes share")
+    if by == "year" and [row["key"] for row in rows] != sorted(row["key"] for row in rows):
+        problems.append("years are not in order")
+    return problems
+
+
+def _breakdown_recount(records) -> list[str]:
+    """Each breakdown row matches a count made directly from the file, without the answer code."""
+    from pipeline.answer import _breakdown_key
+
+    problems = []
+    for question, by in (
+        ("give me yes and no count as per colleges", "college"),
+        ("How has the yes share changed each year from 2016 to 2026?", "year"),
+        ("What is the yes share by level?", "level"),
+    ):
+        result = answer(records, question)
+        for row in (result.get("breakdown") or {}).get("rows") or []:
+            mine = [r for r in records if r.bucket != "exclude" and _breakdown_key(r, by) == row["key"]]
+            expected = {
+                "comments": len(mine),
+                "yes": sum(r.stance == "yes" for r in mine),
+                "no": sum(r.stance == "no" for r in mine),
+                "unsure": sum(r.stance == "unsure" for r in mine),
+            }
+            clear = sum(r.stance in {"yes", "no", "unsure", "mixed"} for r in mine)
+            expected_share = round(100 * expected["yes"] / clear) if clear else None
+            for key, value in expected.items():
+                if row[key] != value:
+                    problems.append(f"{by} {row['label']}: {key} is {row[key]}, recount gives {value}")
+            if row["yes_share"] != expected_share:
+                problems.append(f"{by} {row['label']}: yes share {row['yes_share']}, recount gives {expected_share}")
     return problems
 
 

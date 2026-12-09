@@ -354,6 +354,28 @@ def answer(
     if level:
         spec["levels"] = [level]
 
+    # "By college / each year / per level / across campuses" is a breakdown. It is
+    # read from the question text in both paths, so a plan cannot turn it back into
+    # a "needs two groups" refusal. Real refusals still come first.
+    by = _breakdown_by(parsed["normalized"])
+    plan_refusal = (plan or {}).get("refuse")
+    if (
+        by
+        and not _outside_years(text)
+        and unmeasured(parsed["normalized"]) is None
+        and plan_refusal in (None, "needs_two_groups")
+    ):
+        payload = _breakdown(records, by, spec)
+        if parsed.get("read_as"):
+            payload["read_as"] = parsed["read_as"]
+        if plan is not None:
+            payload["plan"] = {"source": "llm", **plan}
+        payload["method"] = METHOD
+        payload["survey_question"] = QUESTION
+        payload["followups"] = [item for item in FOLLOWUPS if item.lower() != text.lower()][:3]
+        payload["summary"] = fallback_summary(payload)
+        return payload
+
     if plan is None:
         groups = _groups(spec, parsed)
     else:
@@ -502,6 +524,21 @@ def fallback_summary(payload: dict) -> str:
         sentences.append(
             f"These counts cover only the comments that mention {topic}, which the survey does not count as a reason."
         )
+    elif payload.get("mode") == "breakdown":
+        breakdown = payload.get("breakdown") or {}
+        sentences = _split(headline)
+        plural = _BREAKDOWN_PLURALS.get(breakdown.get("by"), "groups")
+        if breakdown.get("few"):
+            sentences.append(
+                f"{breakdown['few']} {plural if breakdown['few'] != 1 else breakdown.get('by')} "
+                "had too few comments to rank."
+            )
+        if breakdown.get("caveat"):
+            sentences.append(breakdown["caveat"])
+        elif breakdown.get("more"):
+            sentences.append(f"{breakdown['more']} more {plural} are not shown.")
+        if len(sentences) < 2:
+            sentences.append("The table lists the yes and no counts for each one.")
     elif payload.get("mode") == "compare" and len(slices) >= 2:
         sentences = _compare_fallback(headline, slices[0], slices[1])
     elif payload.get("mode") == "stance":
@@ -830,10 +867,30 @@ _THEME_WORDS = {
 _CHANGE_WORDS = {"change", "changed", "changes", "compare", "compared", "comparison", "differ", "differs",
                  "different", "differently", "versus", "between"}
 
+# Breakdown mode: a trigger word, then (after at most two filler words) the
+# name of a grouping. Only the grouping's name counts, never a value such as
+# "graduates", so "graduates of 2024" or "by graduate vs undergraduate" are not
+# breakdowns. "as per" is read through "per".
+_BREAKDOWN_NOUNS = {
+    "college": ("college", "colleges"),
+    "year": ("year", "years"),
+    "level": ("level", "levels"),
+    "campus": ("campus", "campuses"),
+}
+_BREAKDOWN_TRIGGERS = {"each", "every", "all", "per", "by", "across"}
+_BREAKDOWN_FILLERS = {
+    "the", "of", "their", "student", "students", "graduating", "grad", "school", "single",
+    "individual", "separate", "different", "various", "respective", "all", "each", "every",
+}
+BREAKDOWN_MIN_COMMENTS = 20
+BREAKDOWN_MAX_ROWS = 10
+CAMPUS_CAVEAT = "Campus is unreliable before 2023."
+
 
 def _typo_targets() -> set[str]:
     words = set(_THEME_WORDS) | _CHANGE_WORDS
     words |= {"undergraduate", "undergraduates", "graduate", "graduates", "students", "student"}
+    words |= {noun for nouns in _BREAKDOWN_NOUNS.values() for noun in nouns}
     for _, aliases in COLLEGES:
         for alias in aliases:
             words.update(alias.split())
@@ -994,6 +1051,14 @@ def _named_years(normalized: str) -> list[int]:
 
 
 def _years(normalized: str) -> tuple[int | None, int | None]:
+    # "from 2018 to 2020" and "between 2018 and 2020" are closed ranges.
+    closed = re.search(
+        r"\b(?:from|between)\s+(20(?:1[6-9]|2[0-6]))\s+(?:to|and|through|until)\s+(20(?:1[6-9]|2[0-6]))\b",
+        normalized,
+    )
+    if closed:
+        first, last = sorted((int(closed.group(1)), int(closed.group(2))))
+        return first, last
     after = re.search(r"\bafter\s+(20(?:1[6-9]|2[0-6]))\b", normalized)
     if after:
         return int(after.group(1)) + 1, None
@@ -1330,6 +1395,230 @@ def _mode(question: str, parsed: dict, spec: dict, slices: list[dict]) -> str:
     if any(phrase in normalized for phrase in ("how many", "how often", "what percent", "what share", "yes or no", "say yes", "say no")):
         return "stance"
     return "themes"
+
+
+def _breakdown_by(normalized: str) -> str | None:
+    """The grouping a question breaks down by, or None. The first one named wins."""
+    nouns = {noun: by for by, names in _BREAKDOWN_NOUNS.items() for noun in names}
+    tokens = normalized.split()
+    for index, token in enumerate(tokens):
+        if token not in _BREAKDOWN_TRIGGERS:
+            continue
+        for step in range(1, 4):
+            if index + step >= len(tokens):
+                break
+            word = tokens[index + step]
+            if word in nouns:
+                by = nouns[word]
+                following = tokens[index + step + 1] if index + step + 1 < len(tokens) else ""
+                # "by the year 2024" names one year; it is a filter, not a breakdown.
+                if by == "year" and re.fullmatch(r"(?:19|20)\d{2}", following):
+                    break
+                return by
+            if word not in _BREAKDOWN_FILLERS:
+                break
+    return None
+
+
+_LEVEL_LABELS = {"undergraduate": "Undergraduates", "graduate": "Graduates", "law": "Law"}
+_BREAKDOWN_NAMES = {"college": "college", "year": "year", "level": "level", "campus": "campus"}
+_BREAKDOWN_PLURALS = {"college": "colleges", "year": "years", "level": "levels", "campus": "campuses"}
+
+
+def _breakdown_key(record: Record, by: str):
+    """The group a record belongs to, from the record's own value. None is missing data."""
+    if by == "college":
+        return record.college if record.college and record.college != "Not recorded" else None
+    if by == "year":
+        return record.year or None
+    if by == "level":
+        if _is_law(record):
+            return "law"
+        if _is_undergrad(record.level):
+            return "undergraduate"
+        if _is_grad(record.level):
+            return "graduate"
+        return None
+    raw = record.campus or ""
+    if not raw or raw == "Not recorded":
+        return None
+    # "Toronto" and "Toronto, Canada" are one campus, as a campus question reads them.
+    lowered = raw.lower()
+    for label, alias in CAMPUSES:
+        if re.search(rf"\b{re.escape(alias)}\b", lowered):
+            return label
+    return raw
+
+
+def _breakdown_label(key, by: str) -> str:
+    if by == "college":
+        return _short(key)
+    if by == "year":
+        return str(key)
+    if by == "level":
+        return _LEVEL_LABELS.get(key, str(key))
+    return str(key).split(",")[0]
+
+
+def _breakdown(records: list[Record], by: str, spec: dict) -> dict:
+    """Counts per group for one grouping. Code does every count; nothing here is written by a model."""
+    # Named groups in other groupings filter the comments; the grouping itself is split, not filtered.
+    base_group = {
+        "college": spec["colleges"][0] if by != "college" and len(spec["colleges"]) == 1 else "",
+        "level": spec["levels"][0] if by != "level" and len(spec["levels"]) == 1 else "",
+        "campus": spec["campus"] if by != "campus" else "",
+        "year_from": spec["year_from"],
+        "year_to": spec["year_to"],
+    }
+    base = _apply(records, base_group)
+    parts: dict = {}
+    missing = 0
+    for record in base:
+        key = _breakdown_key(record, by)
+        if key is None:
+            if record.bucket != "exclude":
+                missing += 1
+            continue
+        parts.setdefault(key, []).append(record)
+
+    rows = []
+    for key, chosen in parts.items():
+        label = _breakdown_label(key, by)
+        piece = _summarize(chosen, label)
+        comments = piece["kept"]
+        enough = comments >= BREAKDOWN_MIN_COMMENTS
+        yes_share, clear = _yes_share(piece)
+        lead = _lead(piece) if enough else None
+        stance = piece["stance"]
+        rows.append(
+            {
+                "key": key,
+                "label": label,
+                "comments": comments,
+                "enough": enough,
+                "yes": stance["yes"] if enough else None,
+                "no": stance["no"] if enough else None,
+                "unsure": stance["unsure"] if enough else None,
+                "clear": clear if enough else None,
+                "yes_share": yes_share if enough and clear else None,
+                "lead": lead["label"] if lead else None,
+                "lead_id": lead["id"] if lead else None,
+                "rank": None,
+                "status": "" if enough else "not enough comments",
+            }
+        )
+
+    ranked = sorted(
+        (row for row in rows if row["yes_share"] is not None),
+        key=lambda row: (-row["yes_share"], -row["comments"], row["label"]),
+    )
+    for position, row in enumerate(ranked, start=1):
+        row["rank"] = position
+    if by == "year":
+        # Every year in range is shown, oldest first, so a change reads left to right.
+        shown = sorted(rows, key=lambda row: row["key"])
+        more = 0
+    else:
+        unranked = sorted(
+            (row for row in rows if row["yes_share"] is None),
+            key=lambda row: (-row["comments"], row["label"]),
+        )
+        ordered = ranked + unranked
+        shown = ordered[:BREAKDOWN_MAX_ROWS]
+        more = len(ordered) - len(shown)
+        # Ranks stay 1..k over the rows that are shown.
+        kept_ranked = [row for row in shown if row["rank"] is not None]
+        for position, row in enumerate(kept_ranked, start=1):
+            row["rank"] = position
+
+    ranked_shown = sorted((row for row in shown if row["rank"] is not None), key=lambda row: row["rank"])
+    few = [row for row in shown if not row["enough"]]
+    noun, plural = _BREAKDOWN_NAMES[by], _BREAKDOWN_PLURALS[by]
+    notes = []
+    if by == "campus":
+        notes.append(CAMPUS_CAVEAT)
+        if missing:
+            notes.append(f"{missing:,} comments with no campus recorded are left out.")
+    if more:
+        notes.append(f"{more:,} more {plural if more != 1 else noun} not shown.")
+
+    scope_spec = {**spec, "campus": "" if by == "campus" else spec["campus"]}
+    scope = _scope(scope_spec, [base_group]) + f" · by {noun}"
+    overall = _summarize(base, "All respondents" if not base_group["college"] else _short(base_group["college"]))
+    breakdown = {
+        "by": by,
+        "label": _cap(noun),
+        "rows": shown,
+        "min_comments": BREAKDOWN_MIN_COMMENTS,
+        "max_rows": None if by == "year" else BREAKDOWN_MAX_ROWS,
+        "ranked": len(ranked_shown),
+        "few": len(few),
+        "more": more,
+        "missing": missing if by == "campus" else 0,
+        "caveat": CAMPUS_CAVEAT if by == "campus" else "",
+    }
+
+    if not ranked_shown:
+        if not shown:
+            headline = f"{CANT} no {noun} is recorded for these comments."
+        else:
+            headline = f"{CANT} every {noun} here has too few comments to count yes and no."
+        support = "insufficient"
+        paragraphs = []
+    else:
+        support = "enough"
+        headline, paragraphs = _breakdown_copy(by, ranked_shown, few, more)
+
+    lead = _lead(overall)
+    quotes = _quotes(overall["records"], [], [], None if lead is None else lead["id"]) if support == "enough" else []
+    payload = {
+        "mode": "breakdown",
+        "support": support,
+        "headline": headline,
+        "paragraphs": paragraphs,
+        "slices": [_public_slice(overall, quotes, None)],
+        "breakdown": breakdown,
+        "review_questions": [],
+        "scope": scope,
+    }
+    if notes:
+        payload["note"] = " ".join(notes)
+    if support == "insufficient":
+        payload["refusal"] = headline
+    return payload
+
+
+def _breakdown_group(row: dict, by: str) -> str:
+    """A breakdown row read aloud."""
+    if by == "year":
+        return f"students in {row['label']}"
+    if by == "campus":
+        return f"students at the {row['label']} campus"
+    if by == "level":
+        return _LEVEL_NOUNS.get(row["label"], row["label"].lower())
+    return f"{row['label']} students"
+
+
+def _breakdown_copy(by: str, ranked: list[dict], few: list[dict], more: int) -> tuple[str, list[str]]:
+    """The headline names the groups most and least likely to say yes. Figures stay in the table."""
+    plural = _BREAKDOWN_PLURALS[by]
+    high, low = ranked[0], ranked[-1]
+    if len(ranked) == 1:
+        headline = f"Only {_breakdown_group(high, by)} have enough comments to count yes and no."
+    elif high["yes_share"] == low["yes_share"]:
+        headline = f"Every {by} here was about as likely to say yes."
+    else:
+        headline = (
+            f"{_cap(_breakdown_group(high, by))} were the most likely to say yes, "
+            f"and {_breakdown_group(low, by)} the least likely."
+        )
+    paragraphs = []
+    if few:
+        names = ", ".join(row["label"] for row in few)
+        paragraphs.append(f"Too few comments to rank: {names}.")
+    if more:
+        paragraphs.append(f"{more} more {plural} are not shown.")
+    return headline, paragraphs
 
 
 def _focus_themes(normalized: str) -> list[tuple[str, str, list[re.Pattern[str]]]]:
