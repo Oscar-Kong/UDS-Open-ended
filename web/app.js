@@ -9,6 +9,7 @@ const dataButton = document.getElementById("data-button");
 const dataHint = document.getElementById("data-hint");
 
 const messages = [];
+const NO_MODEL_LABEL = "Counts only (no LLM)";
 let datasets = [];
 let datasetId = "";
 let currentId = null;
@@ -382,7 +383,7 @@ function factsShell(wait) {
   });
   const status = el("p", "status is-wait");
   const waiting = !latestModel.has_key
-    ? "LLM off · counts only"
+    ? NO_MODEL_LABEL
     : isLocalEndpoint(latestModel.base_url)
     ? "Loading the local model…"
     : "Asking the LLM…";
@@ -821,7 +822,7 @@ function dashboardTable(dashboard) {
 function statusLine(accuracy, modelName, source, dataset) {
   const answered = source === "model";
   const failed = !answered && Boolean(accuracy.note);
-  const state = answered ? "LLM answered" : accuracy.rejected ? "LLM summary not used" : failed ? "LLM did not respond" : "LLM off";
+  const state = answered ? "LLM answered" : accuracy.rejected ? "LLM summary not used" : failed ? "LLM did not respond" : NO_MODEL_LABEL;
   const checks = accuracy.ok ? "checks passed" : "a check failed";
   const box = document.createElement("details");
   box.className = `status${answered ? "" : " is-off"}${accuracy.ok ? "" : " is-bad"}`;
@@ -916,7 +917,6 @@ function setChatModel(name) {
   renderModelMenu();
 }
 
-const NO_MODEL_LABEL = "Counts only (no LLM)";
 
 function renderModelMenu() {
   const list = document.getElementById("model-list");
@@ -1044,7 +1044,7 @@ function sideStatus() {
   renderLlmStatus();
   renderModelMenu();
   document.getElementById("side-status").textContent = !latestModel.has_key
-    ? "LLM off · counts only"
+    ? NO_MODEL_LABEL
     : isLocalEndpoint(latestModel.base_url)
     ? "Runs on this laptop"
     : "Sends quotes to an outside service";
@@ -1070,7 +1070,7 @@ function formatWhen(iso) {
 
 // The model that wrote the chat's last answer, or none when the counts were shown.
 function historyModel(chat) {
-  if (chat.source && chat.source !== "model") return { short: "Counts only", full: "Model · none (filtered counts)" };
+  if (chat.source && chat.source !== "model") return { short: NO_MODEL_LABEL, full: `Model · ${NO_MODEL_LABEL}` };
   if (!chat.model) return { short: "", full: "" };
   return { short: shortModel(chat.model), full: `Model · ${chat.model}` };
 }

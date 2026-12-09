@@ -1,0 +1,647 @@
+{
+  "id": "uds_advantage",
+  "name": "UDS advantage survey",
+  "survey_question": "Do you feel Northeastern students have any advantages over non-Northeastern peers? Please explain.",
+  "brief_subject": "one Northeastern survey item",
+  "data_file": "UDS_Cleaned.csv",
+  "allow_sensitive_fields": false,
+  "columns": {
+    "comment": [
+      "cleaned_text",
+      "response_text",
+      "response",
+      "comment",
+      "text",
+      "answer"
+    ],
+    "comment_name_hints": [
+      "advantage",
+      "please explain"
+    ],
+    "id": [
+      "dummy id",
+      "id",
+      "response_id"
+    ],
+    "year": [
+      "year"
+    ],
+    "college": [
+      "college_desc",
+      "college"
+    ],
+    "campus": [
+      "campus_desc",
+      "campus"
+    ],
+    "level": [
+      "student_level_desc",
+      "student_level",
+      "level"
+    ],
+    "degree": [
+      "degree_desc",
+      "degree"
+    ],
+    "word_count": [
+      "word_count"
+    ]
+  },
+  "years": {
+    "from": 2016,
+    "to": 2026
+  },
+  "colleges": [
+    {
+      "name": "Khoury Coll of Comp Sciences",
+      "short": "Khoury",
+      "aliases": [
+        "khoury",
+        "computer science",
+        "ccis"
+      ],
+      "planner_words": [
+        "khoury",
+        "ccis",
+        "computer science",
+        "cs"
+      ]
+    },
+    {
+      "name": "College of Engineering",
+      "short": "Engineering",
+      "aliases": [
+        "college of engineering",
+        "engineering"
+      ],
+      "planner_words": [
+        "engineering",
+        "engineers",
+        "coe"
+      ]
+    },
+    {
+      "name": "D'Amore-McKim School Business",
+      "short": "D'Amore-McKim",
+      "aliases": [
+        "damore",
+        "mckim",
+        "business school"
+      ],
+      "planner_words": [
+        "damore",
+        "mckim",
+        "business",
+        "dmsb"
+      ]
+    },
+    {
+      "name": "Bouve College of Hlth Sciences",
+      "short": "Bouvé",
+      "aliases": [
+        "bouve",
+        "health sciences",
+        "health science"
+      ],
+      "planner_words": [
+        "bouve",
+        "health"
+      ]
+    },
+    {
+      "name": "Coll of Soc Sci & Humanities",
+      "short": "CSSH",
+      "aliases": [
+        "cssh",
+        "social sciences",
+        "social science",
+        "humanities"
+      ],
+      "planner_words": [
+        "cssh",
+        "social",
+        "humanities"
+      ]
+    },
+    {
+      "name": "Coll of Arts, Media & Design",
+      "short": "CAMD",
+      "aliases": [
+        "camd",
+        "arts media",
+        "media and design"
+      ],
+      "planner_words": [
+        "camd",
+        "arts",
+        "media",
+        "design"
+      ]
+    },
+    {
+      "name": "Coll of Professional Studies",
+      "short": "CPS",
+      "aliases": [
+        "professional studies",
+        "cps"
+      ],
+      "planner_words": [
+        "cps",
+        "professional"
+      ]
+    },
+    {
+      "name": "College of Science",
+      "short": "Science",
+      "aliases": [
+        "college of science"
+      ],
+      "planner_words": [
+        "science",
+        "cos"
+      ]
+    },
+    {
+      "name": "School of Law",
+      "short": "Law",
+      "aliases": [
+        "school of law",
+        "law school"
+      ],
+      "planner_words": [
+        "law"
+      ]
+    }
+  ],
+  "campuses": [
+    {
+      "name": "Boston",
+      "alias": "boston"
+    },
+    {
+      "name": "Seattle, WA",
+      "alias": "seattle"
+    },
+    {
+      "name": "Toronto, Canada",
+      "alias": "toronto"
+    },
+    {
+      "name": "Vancouver, Canada",
+      "alias": "vancouver"
+    },
+    {
+      "name": "Silicon Valley, CA",
+      "alias": "silicon valley"
+    },
+    {
+      "name": "Charlotte, NC",
+      "alias": "charlotte"
+    },
+    {
+      "name": "Portland, Maine",
+      "alias": "portland"
+    },
+    {
+      "name": "Oakland, CA",
+      "alias": "oakland"
+    }
+  ],
+  "levels": [
+    {
+      "id": "undergraduate",
+      "label": "Undergraduates",
+      "noun": "undergraduates",
+      "planner_words": [
+        "undergraduate",
+        "undergraduates",
+        "undergrad",
+        "undergrads",
+        "bachelor",
+        "bachelors"
+      ]
+    },
+    {
+      "id": "graduate",
+      "label": "Graduates",
+      "noun": "graduate students",
+      "planner_words": [
+        "graduate",
+        "graduates",
+        "grad",
+        "grads",
+        "masters",
+        "master",
+        "phd",
+        "doctoral"
+      ]
+    },
+    {
+      "id": "law",
+      "label": "Law",
+      "noun": "law students",
+      "planner_words": [
+        "law",
+        "jd"
+      ]
+    }
+  ],
+  "law": {
+    "enabled": true,
+    "level": "law",
+    "college": "School of Law",
+    "note": "Law is a level for 'law students' or 'law school', or when law is compared with another level. The bare word law is not the law slice."
+  },
+  "themes": [
+    {
+      "id": "coop",
+      "label": "Co-op and internships",
+      "patterns": [
+        "\\bcoops?\\b",
+        "\\binterns?\\b",
+        "\\binternships?\\b"
+      ],
+      "phrase": "name co-op and internships",
+      "review": "Split co-op comments into three piles before anyone acts on them: co-op as the advantage, co-op missed or shortened, and co-op that was fine but not the main reason.",
+      "planner_help": "co-op, internships"
+    },
+    {
+      "id": "experience",
+      "label": "Work or industry experience",
+      "patterns": [
+        "\\bwork experience\\b",
+        "\\breal world\\b",
+        "\\bhands on\\b",
+        "\\bindustry\\b"
+      ],
+      "phrase": "name work or industry experience",
+      "review": "Work experience and co-op are easy to double-count. Treat experience-only comments separately when co-op is not named.",
+      "planner_help": "work or industry experience, real-world, hands-on"
+    },
+    {
+      "id": "network",
+      "label": "Network and alumni",
+      "patterns": [
+        "\\bnetworks?\\b",
+        "\\bnetworking\\b",
+        "\\balumni\\b",
+        "\\bconnections?\\b"
+      ],
+      "phrase": "name the network and alumni",
+      "review": "Ask whether network means alumni, classmates, or employers. In these comments the word is doing more than one job.",
+      "planner_help": "network, alumni, connections"
+    },
+    {
+      "id": "reputation",
+      "label": "Name and reputation",
+      "patterns": [
+        "\\breputation\\b",
+        "\\bprestigious\\b",
+        "\\bbrand\\b",
+        "\\bname recognition\\b",
+        "\\bopens doors\\b"
+      ],
+      "phrase": "name the Northeastern name and reputation",
+      "review": "Check whether the Northeastern name is the advantage students name when they are not talking about co-op, and in which colleges.",
+      "planner_help": "name, brand, reputation, prestige"
+    },
+    {
+      "id": "career",
+      "label": "Hiring and the resume",
+      "patterns": [
+        "\\bresume\\b",
+        "\\brecruit\\w*\\b",
+        "\\bcareer services\\b",
+        "\\bcareer fair\\b",
+        "\\bjob offers?\\b"
+      ],
+      "phrase": "name hiring and the resume",
+      "review": "",
+      "planner_help": "hiring, resume, recruiting, career services, job offers"
+    },
+    {
+      "id": "place",
+      "label": "Place and other campuses",
+      "patterns": [
+        "\\bglobal campuses?\\b",
+        "\\binternational\\b",
+        "\\blocation\\b",
+        "\\bin boston\\b"
+      ],
+      "phrase": "name the location or other campuses",
+      "review": "",
+      "planner_help": "global campuses, international, location, Boston"
+    },
+    {
+      "id": "parity",
+      "label": "No real difference",
+      "patterns": [
+        "\\bno (real )?advantages?\\b",
+        "\\bno difference\\b",
+        "\\bnot unique\\b",
+        "\\bdoesnt matter\\b",
+        "\\bdont care\\b",
+        "\\bthe same as\\b",
+        "\\bnothing special\\b",
+        "\\bno better\\b"
+      ],
+      "phrase": "say there is no real difference",
+      "review": "Read the comments that say there is no real difference on their own. They are a finding, not leftovers around the co-op story.",
+      "planner_help": "no real advantage, no difference, not unique"
+    },
+    {
+      "id": "cost",
+      "label": "Cost, time, or stress",
+      "patterns": [
+        "\\btuition\\b",
+        "\\bexpensive\\b",
+        "\\bdebt\\b",
+        "\\bburnout\\b",
+        "\\bstress\\w*\\b"
+      ],
+      "phrase": "raise cost, time, or stress",
+      "review": "Where cost or stress shows up, keep it attached to the advantage it qualifies. It is not a separate survey item.",
+      "planner_help": "tuition, cost, debt, stress, burnout"
+    },
+    {
+      "id": "faculty",
+      "label": "Faculty and courses",
+      "patterns": [
+        "\\bprofessors?\\b",
+        "\\bfaculty\\b",
+        "\\bcoursework\\b",
+        "\\bcurriculum\\b"
+      ],
+      "phrase": "name faculty and courses",
+      "review": "",
+      "planner_help": "professors, faculty, courses, curriculum"
+    }
+  ],
+  "theme_words": [
+    "alumni",
+    "better",
+    "brand",
+    "burnout",
+    "campus",
+    "campuses",
+    "career",
+    "connection",
+    "connections",
+    "coop",
+    "coops",
+    "coursework",
+    "curriculum",
+    "debt",
+    "difference",
+    "doors",
+    "employer",
+    "employers",
+    "expensive",
+    "experience",
+    "faculty",
+    "global",
+    "hands",
+    "industry",
+    "intern",
+    "international",
+    "interns",
+    "internship",
+    "internships",
+    "location",
+    "matter",
+    "network",
+    "networking",
+    "networks",
+    "offers",
+    "prestigious",
+    "professor",
+    "professors",
+    "recognition",
+    "recruiter",
+    "recruiters",
+    "recruiting",
+    "reputation",
+    "resume",
+    "salary",
+    "services",
+    "special",
+    "stress",
+    "stressful",
+    "tuition",
+    "unique",
+    "world"
+  ],
+  "meta_words": [
+    "about",
+    "across",
+    "actually",
+    "advantage",
+    "advantages",
+    "after",
+    "any",
+    "before",
+    "benefit",
+    "benefits",
+    "benifit",
+    "benifite",
+    "benifits",
+    "between",
+    "cite",
+    "cited",
+    "cites",
+    "citing",
+    "college",
+    "colleges",
+    "comment",
+    "comments",
+    "compare",
+    "comparison",
+    "describe",
+    "described",
+    "did",
+    "differ",
+    "difference",
+    "differences",
+    "different",
+    "does",
+    "during",
+    "education",
+    "explain",
+    "explanation",
+    "explanations",
+    "feel",
+    "feeling",
+    "from",
+    "give",
+    "graduate",
+    "graduates",
+    "group",
+    "groups",
+    "has",
+    "have",
+    "how",
+    "into",
+    "main",
+    "many",
+    "mention",
+    "mentioned",
+    "more",
+    "most",
+    "neu",
+    "no",
+    "non",
+    "northeastern",
+    "often",
+    "other",
+    "others",
+    "over",
+    "peer",
+    "peers",
+    "people",
+    "percent",
+    "percentage",
+    "present",
+    "presented",
+    "presenting",
+    "really",
+    "reason",
+    "reasons",
+    "response",
+    "responses",
+    "said",
+    "say",
+    "says",
+    "share",
+    "show",
+    "since",
+    "some",
+    "student",
+    "students",
+    "tell",
+    "than",
+    "that",
+    "their",
+    "them",
+    "theme",
+    "themes",
+    "there",
+    "these",
+    "they",
+    "think",
+    "this",
+    "those",
+    "through",
+    "undergrad",
+    "undergrads",
+    "undergraduate",
+    "until",
+    "versus",
+    "what",
+    "whats",
+    "when",
+    "where",
+    "which",
+    "who",
+    "why",
+    "with",
+    "year",
+    "years",
+    "yes",
+    "your"
+  ],
+  "topic_stop_words": [],
+  "method": "Hard filter, then counts and keyword cues. No generative model is called. Headcounts include every respondent. Quotations are explanatory comments only, and repeated wording is quoted once.",
+  "cant": "I can't answer this from these comments because",
+  "refusals": {
+    "outside_years": "The file covers 2016 to 2026. No comment comes from the year named in the question.",
+    "needs_year": "A change needs a year to split on, such as after 2020.",
+    "needs_two_groups": "A comparison needs two named groups: two colleges, two levels, two campuses, or two years.",
+    "no_field": "The file records college, level, campus, and graduation year. It has no field for that group of students, so the comments cannot be split that way.",
+    "off_topic": "The survey item asks whether Northeastern students have an advantage over peers. This question is about something the comments do not cover."
+  },
+  "refusal_lines": {
+    "outside_years": "{cant} the survey covers 2016 to 2026, and the question names a year outside that range.",
+    "needs_year": "{cant} a question about change needs a year to compare, such as after 2020.",
+    "needs_two_groups": "{cant} a comparison needs two named groups, such as two colleges, two levels, two campuses, or two years.",
+    "no_field": "{cant} the survey does not record that group of students.",
+    "off_topic": "{cant} the question is about something the comments do not cover."
+  },
+  "measures": [
+    {
+      "name": "salary",
+      "pattern": "\\b(?:salary|salaries|pay|paid|wages?|income|earn|earns|earnings|compensation)\\b"
+    },
+    {
+      "name": "GPA or grade",
+      "pattern": "\\b(?:gpa|gpas|grades?)\\b"
+    },
+    {
+      "name": "score",
+      "pattern": "\\b(?:scores?)\\b"
+    },
+    {
+      "name": "hiring or job placement",
+      "pattern": "\\b(?:hired|hiring|employed|employment|placement|placements|job offers?|get jobs?|got jobs?)\\b"
+    }
+  ],
+  "campus_caveat": {
+    "text": "Campus is unreliable before 2023.",
+    "before_year": 2023
+  },
+  "planner": {
+    "row_description": "Each row is one graduate's comment, with college, level, campus, and graduation year ({year_from} to {year_to}).",
+    "item_words": "Words like advantage, edge, perks, upper hand, benefit are the survey item itself, not a theme.",
+    "off_topic": "not about Northeastern students' advantages or experience at all",
+    "no_field_examples": "such as international, first-generation, transfer, athletes, women, or a race"
+  },
+  "followups": [
+    "What advantages do students actually describe?",
+    "How many say yes, no, or that they are unsure?",
+    "How do CPS and CAMD students differ?",
+    "What do undergraduate and graduate students say differently?",
+    "What changed in the reasons after 2020?",
+    "Where do students say there is no real advantage?",
+    "What do students say about the Northeastern name and reputation?",
+    "What do 2024 and 2025 graduates say about co-op?"
+  ],
+  "sample_questions": [
+    {
+      "heading": "Donut chart",
+      "questions": [
+        "How many say yes, and how many say no?",
+        "What percent say yes in CPS?",
+        "How do CPS and CAMD students differ?"
+      ]
+    },
+    {
+      "heading": "Line graph",
+      "questions": [
+        "How has the yes share changed each year from 2016 to 2026?",
+        "How has the yes share changed each year for law students?"
+      ]
+    },
+    {
+      "heading": "Bar chart",
+      "questions": [
+        "give me yes and no count as per colleges",
+        "What is the yes share by level?",
+        "What is the main reason students feel they have an advantage?",
+        "What do students say about the Northeastern name and reputation?"
+      ]
+    },
+    {
+      "heading": "Table",
+      "questions": [
+        "What changed in the reasons after 2020?",
+        "Which reasons do undergraduate and graduate students give?"
+      ]
+    },
+    {
+      "heading": "No chart",
+      "questions": [
+        "What is the average starting salary?",
+        "What do students in 2015 say?"
+      ]
+    }
+  ]
+}
