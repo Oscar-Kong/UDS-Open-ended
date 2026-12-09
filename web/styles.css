@@ -84,23 +84,42 @@ aside {
 }
 .brand, .new-chat, nav, .side-note { flex-shrink: 0; }
 
-.brand { padding: 4px 8px 16px; }
-.brand-name, .brand-kicker { margin: 0; }
-.brand-name {
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  line-height: 1.1;
+.brand { padding: 0 0 12px; }
+.brand-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 -12px;
+  padding: 7px 12px;
+  background: var(--color-primary);
 }
-.brand-name::after {
-  content: "";
-  display: block;
-  width: 36px;
-  height: 3px;
-  margin-top: 8px;
+.brand-n {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
   background: var(--color-accent);
+  color: var(--color-on-primary);
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 700;
+  font-size: 18px;
+  line-height: 1;
 }
-.brand-kicker { color: var(--color-subtle); font-size: 13px; margin-top: 8px; }
+.brand-word {
+  color: var(--color-on-primary);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 15px;
+  line-height: 1.05;
+  overflow-wrap: break-word;
+}
+.brand-title {
+  margin: 10px 0 0;
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+  color: var(--color-foreground);
+}
 
 .new-chat, .nav {
   display: flex;
@@ -837,15 +856,16 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
     overflow: hidden;
   }
   .brand { grid-area: brand; padding: 0; }
-  .brand-name { font-size: 18px; }
-  .brand-name::after { display: none; }
+  .brand-bar { margin: 0; padding: 5px 8px; }
+  .brand-word { font-size: 13px; }
+  .brand-title { font-size: 14px; margin-top: 6px; }
   .new-chat { grid-area: fresh; }
   nav { grid-area: nav; display: flex; gap: 8px; }
   .nav { flex: 1; justify-content: center; font-size: 14px; padding: 8px; }
   .history { grid-area: history; max-height: 148px; margin-top: 0; overflow: hidden; }
   #history-list { overflow-y: auto; }
   .facts { grid-template-columns: 1fr; }
-  .brand-kicker, .side-note { display: none; }
+  .side-note { display: none; }
   .empty h1, .library h1, .panel h1 { font-size: 32px; }
   .empty h1 { font-size: 36px; }
   .thread, .composer-wrap, .library, .panel { padding-left: 16px; padding-right: 16px; }
