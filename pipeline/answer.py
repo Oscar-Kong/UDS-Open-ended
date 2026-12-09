@@ -525,18 +525,15 @@ def fallback_summary(payload: dict) -> str:
             f"These counts cover only the comments that mention {topic}, which the survey does not count as a reason."
         )
     elif payload.get("mode") == "breakdown":
+        # Same rules as the model: the headline, the leading reason when it differs,
+        # the groups too small to rank, then the campus caveat; 2 or 3 sentences.
         breakdown = payload.get("breakdown") or {}
-        sentences = _split(headline)
-        plural = _BREAKDOWN_PLURALS.get(breakdown.get("by"), "groups")
-        if breakdown.get("few"):
-            sentences.append(
-                f"{breakdown['few']} {plural if breakdown['few'] != 1 else breakdown.get('by')} "
-                "had too few comments to rank."
-            )
-        if breakdown.get("caveat"):
-            sentences.append(breakdown["caveat"])
-        elif breakdown.get("more"):
-            sentences.append(f"{breakdown['more']} more {plural} are not shown.")
+        lead = breakdown.get("lead_sentence") or ""
+        extras = [lead] if breakdown.get("lead_differs") else []
+        extras += [breakdown.get("few_sentence") or "", breakdown.get("caveat") or ""]
+        if not breakdown.get("lead_differs"):
+            extras.append(lead)
+        sentences = _split(headline) + [item for item in extras if item]
         if len(sentences) < 2:
             sentences.append("The table lists the yes and no counts for each one.")
     elif payload.get("mode") == "compare" and len(slices) >= 2:
@@ -1517,6 +1514,7 @@ def _breakdown(records: list[Record], by: str, spec: dict) -> dict:
     if by == "year":
         # Every year in range is shown, oldest first, so a change reads left to right.
         shown = sorted(rows, key=lambda row: row["key"])
+        cut = []
         more = 0
     else:
         unranked = sorted(
@@ -1525,7 +1523,8 @@ def _breakdown(records: list[Record], by: str, spec: dict) -> dict:
         )
         ordered = ranked + unranked
         shown = ordered[:BREAKDOWN_MAX_ROWS]
-        more = len(ordered) - len(shown)
+        cut = [row["label"] for row in ordered[BREAKDOWN_MAX_ROWS:]]
+        more = len(cut)
         # Ranks stay 1..k over the rows that are shown.
         kept_ranked = [row for row in shown if row["rank"] is not None]
         for position, row in enumerate(kept_ranked, start=1):
@@ -1554,6 +1553,7 @@ def _breakdown(records: list[Record], by: str, spec: dict) -> dict:
         "ranked": len(ranked_shown),
         "few": len(few),
         "more": more,
+        "cut": cut,
         "missing": missing if by == "campus" else 0,
         "caveat": CAMPUS_CAVEAT if by == "campus" else "",
     }
@@ -1567,7 +1567,8 @@ def _breakdown(records: list[Record], by: str, spec: dict) -> dict:
         paragraphs = []
     else:
         support = "enough"
-        headline, paragraphs = _breakdown_copy(by, ranked_shown, few, more)
+        headline, paragraphs, extras = _breakdown_copy(by, ranked_shown, few)
+        breakdown.update(extras)
 
     lead = _lead(overall)
     quotes = _quotes(overall["records"], [], [], None if lead is None else lead["id"]) if support == "enough" else []
@@ -1599,26 +1600,66 @@ def _breakdown_group(row: dict, by: str) -> str:
     return f"{row['label']} students"
 
 
-def _breakdown_copy(by: str, ranked: list[dict], few: list[dict], more: int) -> tuple[str, list[str]]:
-    """The headline names the groups most and least likely to say yes. Figures stay in the table."""
+def _breakdown_copy(by: str, ranked: list[dict], few: list[dict]) -> tuple[str, list[str], dict]:
+    """Headline: the highest and lowest yes share with both values, or for years the
+    direction from the first year to the last. Then the leading reason and the small groups."""
     plural = _BREAKDOWN_PLURALS[by]
-    high, low = ranked[0], ranked[-1]
     if len(ranked) == 1:
-        headline = f"Only {_breakdown_group(high, by)} have enough comments to count yes and no."
-    elif high["yes_share"] == low["yes_share"]:
-        headline = f"Every {by} here was about as likely to say yes."
+        only = ranked[0]
+        headline = f"Only {only['label']} has enough comments to count yes and no ({only['yes_share']}% said yes)."
+    elif by == "year":
+        ordered = sorted(ranked, key=lambda row: row["key"])
+        first, last = ordered[0], ordered[-1]
+        a, b = first["yes_share"], last["yes_share"]
+        if abs(a - b) <= 2:
+            headline = (
+                f"The share of students saying yes stayed about the same, "
+                f"at {a}% in {first['label']} and {b}% in {last['label']}."
+            )
+        else:
+            verb = "rose" if b > a else "fell"
+            headline = f"The share of students saying yes {verb} from {a}% in {first['label']} to {b}% in {last['label']}."
     else:
-        headline = (
-            f"{_cap(_breakdown_group(high, by))} were the most likely to say yes, "
-            f"and {_breakdown_group(low, by)} the least likely."
-        )
-    paragraphs = []
+        high, low = ranked[0], ranked[-1]
+        if high["yes_share"] == low["yes_share"]:
+            headline = f"Every {by} here had the same share of students saying yes ({high['yes_share']}%)."
+        else:
+            headline = (
+                f"{high['label']} had the highest share of students saying yes ({high['yes_share']}%), "
+                f"and {low['label']} the lowest ({low['yes_share']}%)."
+            )
+
+    named = [row for row in ranked if row["lead"]]
+    lead_sentence, differs = "", False
+    if named:
+        tally: dict[str, int] = {}
+        for row in named:
+            tally[row["lead"]] = tally.get(row["lead"], 0) + 1
+        common = max(tally, key=lambda label: (tally[label], label == named[0]["lead"]))
+        others = [row for row in named if row["lead"] != common]
+        if others:
+            differs = True
+            parts = [f"in {row['label']} it is {row['lead'].lower()}" for row in others[:2]]
+            tail = f", and {len(others) - 2} more {plural} differ" if len(others) > 2 else ""
+            lead_sentence = f"{common} is the leading reason in most {plural}; " + ", and ".join(parts) + tail + "."
+        elif len(ranked) == 1:
+            lead_sentence = f"The leading reason is {common.lower()}."
+        elif len(named) == len(ranked):
+            lead_sentence = f"{common} is the leading reason in every {by}."
+        else:
+            lead_sentence = f"{common} is the leading reason wherever one stands out."
+
+    few_sentence = ""
     if few:
-        names = ", ".join(row["label"] for row in few)
-        paragraphs.append(f"Too few comments to rank: {names}.")
-    if more:
-        paragraphs.append(f"{more} more {plural} are not shown.")
-    return headline, paragraphs
+        names = [row["label"] for row in few]
+        if len(names) <= 4:
+            listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+            few_sentence = f"{listed} had too few comments to rank."
+        else:
+            few_sentence = f"{len(names)} {plural} had too few comments to rank."
+    paragraphs = [sentence for sentence in (lead_sentence, few_sentence) if sentence]
+    extras = {"lead_sentence": lead_sentence, "lead_differs": differs, "few_sentence": few_sentence}
+    return headline, paragraphs, extras
 
 
 def _focus_themes(normalized: str) -> list[tuple[str, str, list[re.Pattern[str]]]]:

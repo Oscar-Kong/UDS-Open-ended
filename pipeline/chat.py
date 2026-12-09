@@ -40,6 +40,15 @@ SYSTEM = (
     "Do not claim anything that is not a counted figure in the findings. Do not describe what some students believe "
     "from the quotations; the quotations are shown separately. "
     "When the findings compare two groups, name both groups. "
+    "When the findings have a Breakdown block, write 2 to 3 sentences from that block only. "
+    "Name the group with the highest yes figure and the group with the lowest, with both values, as in "
+    "'Bouve had the highest share of students saying yes (81%), and CPS the lowest (52%).' "
+    "For a breakdown by year, describe the direction from the first year to the last instead, as in "
+    "'The share of students saying yes fell from 78% in 2016 to 45% in 2026.' Do not list every year or group. "
+    "Add one sentence on the leading reason only if it differs across groups. "
+    "If the block lists groups with too few comments, say in plain words that they had too few comments to rank. "
+    "Name only groups that appear in the Breakdown block, spelled as it spells them. "
+    "In a breakdown, the phrase 'share of students saying yes' is allowed. "
     "When basis is mentions, the first sentence must say how many comments mention the topic, using the word mention. "
     "If the packet has a note, follow it. "
     "Say each point once. Do not open with filler such as 'Based on the findings'. "
@@ -325,6 +334,8 @@ def _findings(result: dict) -> list[dict]:
             )
         if lines:
             blocks.append({"agent": "Reasons", "label": label, "lines": lines})
+    if result.get("mode") == "breakdown" and show_reasons:
+        blocks.append({"agent": "Breakdown", "label": f"By {(result.get('breakdown') or {}).get('by', 'group')}", "lines": _breakdown_lines(result["breakdown"])})
     pieces = result.get("slices") or []
     if len(pieces) == 2 and show_reasons:
         blocks.append({"agent": "Compare", "label": "Both groups", "lines": _compare_lines(pieces)})
@@ -346,6 +357,39 @@ def _findings(result: dict) -> list[dict]:
         evidence += f" Figures are comments that mention {mentions['topic']}, not a counted survey answer."
     blocks.append({"agent": "Evidence", "label": "All slices", "lines": [evidence]})
     return blocks
+
+
+def _breakdown_lines(breakdown: dict) -> list[str]:
+    """Every figure a breakdown summary may use: one line per ranked group, then the small,
+    cut, and missing groups. Groups under the floor carry no yes figure."""
+    rows = breakdown.get("rows") or []
+    ranked = sorted((row for row in rows if row.get("rank")), key=lambda row: row["rank"])
+    lines = []
+    for row in rows:
+        if not row.get("rank"):
+            continue
+        lead = (row.get("lead") or "none clears the floor").lower()
+        lines.append(f"{row['label']}: {row['comments']:,} comments, {row['yes_share']}% say yes, leading reason {lead}.")
+    if ranked:
+        high, low = ranked[0], ranked[-1]
+        lines.append(f"Highest yes: {high['label']} ({high['yes_share']}%). Lowest yes: {low['label']} ({low['yes_share']}%).")
+        if breakdown.get("by") == "year":
+            ordered = sorted(ranked, key=lambda row: row["key"])
+            lines.append(
+                f"First year: {ordered[0]['label']} ({ordered[0]['yes_share']}%). "
+                f"Last year: {ordered[-1]['label']} ({ordered[-1]['yes_share']}%)."
+            )
+    few = [row for row in rows if not row.get("enough")]
+    if few:
+        listed = ", ".join(f"{row['label']} ({row['comments']:,} comments)" for row in few)
+        lines.append(f"Too few comments to rank (under {breakdown.get('min_comments', 20)}): {listed}.")
+    if breakdown.get("cut"):
+        lines.append(f"Not shown ({breakdown.get('max_rows')}-row limit): {', '.join(breakdown['cut'])}.")
+    if breakdown.get("missing"):
+        lines.append(f"{breakdown['missing']:,} comments with no campus recorded are left out.")
+    if breakdown.get("caveat"):
+        lines.append(breakdown["caveat"])
+    return lines
 
 
 def _who(label: str, topic: str) -> str:

@@ -461,6 +461,61 @@ SUMMARY_CASES = [
         "language": False,
     },
     {
+        "id": "breakdown-college",
+        "question": "give me yes and no count as per colleges",
+        "text": "{top} had the highest share of students saying yes ({top_share}%), and {low} the lowest ({low_share}%). "
+        "Co-op and internships is the leading reason in every college.",
+        "ok": True,
+        "brevity": False,
+        "language": False,
+    },
+    {
+        "id": "breakdown-year",
+        "question": "How has the yes share changed each year from 2016 to 2026?",
+        "text": "The share of students saying yes fell from {first_share}% in 2016 to {last_share}% in 2026. "
+        "Co-op and internships is the leading reason in every year.",
+        "ok": True,
+        "brevity": False,
+        "language": False,
+    },
+    {
+        "id": "breakdown-few",
+        "question": "What is the yes share by college at the Seattle campus?",
+        "text": "{top} had the highest share of students saying yes ({top_share}%), and {low} the lowest ({low_share}%). "
+        "CSSH and Science had too few comments to rank.",
+        "ok": True,
+        "brevity": False,
+        "language": False,
+    },
+    {
+        "id": "breakdown-wrong-highest",
+        "question": "give me yes and no count as per colleges",
+        "text": "{low} had the highest share of students saying yes ({low_share}%), and {top} the lowest ({top_share}%). "
+        "Co-op and internships is the leading reason in every college.",
+        "ok": False,
+    },
+    {
+        "id": "breakdown-unknown-group",
+        "question": "What is the yes share by college at the Seattle campus?",
+        "text": "Bouvé had the highest share of students saying yes ({top_share}%), and {low} the lowest ({low_share}%). "
+        "CSSH and Science had too few comments to rank.",
+        "ok": False,
+    },
+    {
+        "id": "breakdown-wrong-direction",
+        "question": "How has the yes share changed each year from 2016 to 2026?",
+        "text": "The share of students saying yes rose from {first_share}% in 2016 to {last_share}% in 2026. "
+        "Co-op and internships is the leading reason in every year.",
+        "ok": False,
+    },
+    {
+        "id": "breakdown-wrong-year-value",
+        "question": "How has the yes share changed each year from 2016 to 2026?",
+        "text": "The share of students saying yes fell from {last_share}% in 2016 to {first_share}% in 2026. "
+        "Co-op and internships is the leading reason in every year.",
+        "ok": False,
+    },
+    {
         "id": "invented-number",
         "question": "What is the main reason students feel they have an advantage?",
         "text": "Co-op leads, and 123,456 students say so.",
@@ -492,6 +547,7 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
                     problems.append(f"{name} note is {warned}, expected {case[name]}")
         outcomes.append((case["id"], problems))
     outcomes.append(("breakdown-recount", _breakdown_recount(records)))
+    outcomes.append(("breakdown-fallbacks", _breakdown_fallbacks(records)))
     outcomes.append(("headlines-plain", _headline_language(records)))
     outcomes.append(("spelled-retry", _spelled_retry(records)))
     outcomes.append(("failure-reasons", _failure_reasons()))
@@ -684,6 +740,23 @@ def _case_values(result: dict) -> dict:
         "coop_b": coop(1),
         "yes_a": _yes_pct(pieces[0]) if pieces[0] else 0,
         "yes_b": _yes_pct(pieces[1]) if len(pieces) > 1 else 0,
+        **_breakdown_values(result),
+    }
+
+
+def _breakdown_values(result: dict) -> dict:
+    rows = [row for row in (result.get("breakdown") or {}).get("rows") or [] if row.get("rank")]
+    if not rows:
+        return {}
+    by_rank = sorted(rows, key=lambda row: row["rank"])
+    by_key = sorted(rows, key=lambda row: str(row["key"]))
+    return {
+        "top": by_rank[0]["label"],
+        "top_share": by_rank[0]["yes_share"],
+        "low": by_rank[-1]["label"],
+        "low_share": by_rank[-1]["yes_share"],
+        "first_share": by_key[0]["yes_share"],
+        "last_share": by_key[-1]["yes_share"],
     }
 
 
@@ -692,7 +765,7 @@ def _headline_language(records) -> list[str]:
     from pipeline.chat import split_sentences
 
     problems = []
-    for case in CASES + WORDING_CASES:
+    for case in CASES + WORDING_CASES + BREAKDOWN_CASES:
         result = answer(records, case["question"])
         if result.get("error"):
             continue
@@ -930,6 +1003,25 @@ def _breakdown_problems(result: dict, case: dict) -> list[str]:
     return problems
 
 
+def _breakdown_fallbacks(records) -> list[str]:
+    """The no-key summary of each breakdown passes every check with no Brevity or Language note."""
+    from pipeline.chat import _dashboard, _findings
+
+    problems = []
+    for case in BREAKDOWN_CASES:
+        result = answer(records, case["question"])
+        if result.get("mode") != "breakdown":
+            continue
+        result = {**result, "findings": _findings(result), "dashboard": _dashboard(result)}
+        scored = score_output(result, result["summary"], records)
+        for check in scored["checks"]:
+            if not check["ok"] or check.get("warn"):
+                problems.append(f"{case['question']!r}: {check['label']}: {check['detail']}")
+        if "Breakdown" not in {block["agent"] for block in result["findings"]}:
+            problems.append(f"{case['question']!r}: the packet has no Breakdown block")
+    return problems
+
+
 def _breakdown_recount(records) -> list[str]:
     """Each breakdown row matches a count made directly from the file, without the answer code."""
     from pipeline.answer import _breakdown_key
@@ -956,6 +1048,100 @@ def _breakdown_recount(records) -> list[str]:
                     problems.append(f"{by} {row['label']}: {key} is {row[key]}, recount gives {value}")
             if row["yes_share"] != expected_share:
                 problems.append(f"{by} {row['label']}: yes share {row['yes_share']}, recount gives {expected_share}")
+    return problems
+
+
+# Words that put a breakdown group on the top or bottom, and words for a year trend.
+_HIGH = r"\b(?:highest|most likely|top)\b"
+_LOW = r"\b(?:lowest|least likely|bottom)\b"
+_ROSE = r"\b(?:rose|risen|increased|grew|went up|climbed)\b"
+_FELL = r"\b(?:fell|fallen|dropped|declined|decreased|went down)\b"
+
+
+def _group_names(by: str, breakdown: dict) -> dict[str, str]:
+    """Every name a summary could use for a group of this kind, as a pattern, mapped to its label."""
+    from pipeline.answer import CAMPUSES, COLLEGES, _fold_marks, _short
+    from pipeline.hard_filter import normalize
+
+    labels = [row["label"] for row in breakdown.get("rows") or []] + list(breakdown.get("cut") or [])
+    if by == "college":
+        labels += [_short(name) for name, _ in COLLEGES]
+    elif by == "campus":
+        labels += [label.split(",")[0] for label, _ in CAMPUSES]
+    names = {}
+    if by == "level":
+        return {
+            r"\bundergrad\w*": "Undergraduates",
+            r"(?<!under)\bgrad(?:uate)?s?\b(?! students)|\bgraduate students\b": "Graduates",
+            r"\blaw\b": "Law",
+        }
+    if by == "year":
+        return {r"\b(20\d{2})\b": ""}
+    for label in labels:
+        folded = normalize(_fold_marks(label))
+        if not folded:
+            continue
+        guard = r"(?<!computer )(?<!health )(?<!social )" if folded == "science" else ""
+        names[guard + rf"\b{re.escape(folded)}\b"] = label
+    return names
+
+
+def _mentions_in(sentence: str, names: dict[str, str]) -> list[tuple[int, str]]:
+    found = []
+    for pattern, label in names.items():
+        for match in re.finditer(pattern, sentence):
+            found.append((match.start(), label or match.group(1)))
+    return sorted(found)
+
+
+def breakdown_summary_problems(text: str, result: dict) -> list[str]:
+    """A breakdown summary names only groups in the Breakdown block, and its highest, lowest,
+    rose, and fell match the counted yes figures."""
+    from pipeline.answer import _fold_marks
+    from pipeline.chat import split_sentences
+    from pipeline.hard_filter import normalize
+
+    breakdown = result.get("breakdown") or {}
+    if result.get("mode") != "breakdown" or result.get("support") == "insufficient":
+        return []
+    by = breakdown.get("by")
+    rows = breakdown.get("rows") or []
+    known = {row["label"] for row in rows} | set(breakdown.get("cut") or [])
+    ranked = [row for row in rows if row.get("rank")]
+    shares = {row["label"]: row["yes_share"] for row in ranked}
+    names = _group_names(by, breakdown)
+    problems = []
+    for sentence in split_sentences(text):
+        folded = normalize(_fold_marks(sentence))
+        mentions = _mentions_in(folded, names)
+        for _, label in mentions:
+            if label not in known:
+                problems.append(f"the summary names {label}, which is not in the Breakdown block")
+        for words, pick, name in ((_HIGH, max, "highest"), (_LOW, min, "lowest")):
+            if not ranked:
+                break
+            target = pick(shares.values())
+            for hit in re.finditer(words, folded):
+                before = [label for at, label in mentions if at < hit.start()]
+                after = [label for at, label in mentions if at > hit.start()]
+                said = before[-1] if before else (after[0] if after else None)
+                if said is None or said not in known:
+                    continue
+                if shares.get(said) != target:
+                    actual = ", ".join(label for label, share in shares.items() if share == target)
+                    problems.append(f"the summary says {said} is the {name}, but the {name} yes figure is {actual} ({target}%)")
+        if by == "year":
+            for value, year in re.findall(r"(\d+)%\s+in\s+(20\d{2})", sentence):
+                if year in shares and shares[year] != int(value):
+                    problems.append(f"the summary gives {value}% for {year}, but the Breakdown block has {shares[year]}%")
+    if by == "year" and len(ranked) >= 2:
+        ordered = sorted(ranked, key=lambda row: row["key"])
+        first, last = ordered[0]["yes_share"], ordered[-1]["yes_share"]
+        lowered = text.lower()
+        if re.search(_ROSE, lowered) and last <= first:
+            problems.append(f"the summary says the yes figure rose, but it went from {first}% to {last}%")
+        if re.search(_FELL, lowered) and last >= first:
+            problems.append(f"the summary says the yes figure fell, but it went from {first}% to {last}%")
     return problems
 
 
@@ -1021,6 +1207,8 @@ OPINION = [
 
 def language_problems(text: str) -> list[str]:
     lowered = (text or "").lower()
+    # "share of students saying yes" is the plain breakdown phrase, not statistics wording.
+    lowered = re.sub(r"\bshare of students saying (?:yes|no)\b", "students saying yes", lowered)
     problems = []
     jargon = sorted({m.group(0) for pattern in JARGON for m in re.finditer(rf"\b{pattern}\b", lowered)})
     if re.search(r"\bn\s*=", lowered):
@@ -1077,7 +1265,8 @@ def brevity_problems(text: str, result: dict) -> list[str]:
     shown = displayed_numbers(result)
     repeated = sorted({number for number in _numbers_in_text(text or "") if number in shown})
     # A comparison may give both values of the one gap it is about.
-    allowed = BREVITY_SHOWN_FIGURES * (2 if len(result.get("slices") or []) == 2 else 1)
+    paired = len(result.get("slices") or []) == 2 or result.get("mode") == "breakdown"
+    allowed = BREVITY_SHOWN_FIGURES * (2 if paired else 1)
     if len(repeated) > allowed:
         listed = ", ".join(f"{number:,}" for number in repeated[:4])
         problems.append(f"the summary restates {len(repeated)} figures already in the side panel or chart ({listed})")
@@ -1151,6 +1340,8 @@ def check_summary(text: str, result: dict) -> list[str]:
     for number in _numbers_in_text(text):
         if number not in allowed:
             problems.append(f"number {number:,} is not in the packet")
+
+    problems.extend(breakdown_summary_problems(text, result))
 
     quotes = [quote.get("text") or "" for piece in result.get("slices") or [] for quote in piece.get("quotes") or []]
     for span in re.findall(r"[\"“](.{24,}?)[\"”]", text):
