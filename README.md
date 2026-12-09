@@ -18,7 +18,7 @@ cd UDS-Open-ending
 python3 app.py
 ```
 
-Open http://127.0.0.1:8787. Leave that terminal running. Stop the server with Ctrl-C.
+Open http://127.0.0.1:8788. Leave that terminal running. Stop the server with Ctrl-C.
 
 The first screen works with no key. To let a model write the summary, create a file named `.env` in the project folder (it stays on your machine and is not committed):
 

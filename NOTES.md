@@ -4,7 +4,7 @@
 - Grounded answers only. Hard filter stays in front of any model. Do not fine-tune. Do not send every row to a generative model.
 - Race and gender stay off the UI and are not loaded into Record.
 - Campus is unreliable before 2023.
-- Server is 127.0.0.1:8787. Do not kill unrelated pid 65860 on 8765.
+- Server is 127.0.0.1:8788. Do not kill unrelated pid 65860 on 8765.
 - Do not commit unless asked. Do not print API keys. .env is gitignored.
 - A key saved in Library (data/model.json) overrides .env.
 - Library > LLM starts with a read-only "In use now" list: chat model, endpoint host, status (Ready / No key / Unreachable, from the /api/models error), planner mode, and each stored key by name and source (data/model.json or .env names LLM_API_KEY, DASH_API_KEY, ANTHROPIC_API_KEY, CLAUDE_API_KEY). public_settings returns keys as {name, source, hint, in_use}; hint is only the last four characters, never the key.
