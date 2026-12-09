@@ -98,6 +98,41 @@ CASES = [
 # Wording checks for the parser. They run in the terminal and stay out of the
 # six-question evaluation set.
 WORDING_CASES = [
+    # UI-7 item 1: question words are never mention topics.
+    {
+        "question": "What share of students say Northeastern gives them an advantage?",
+        "support": "enough",
+        "mode": "stance",
+        "slices": 1,
+        "no_mentions": True,
+        "scope": "All respondents",
+        "kind": "donut",
+    },
+    {
+        "question": "What percent of students think they have an advantage?",
+        "mode": "stance",
+        "no_mentions": True,
+        "scope": "All respondents",
+    },
+    {
+        "question": "How many students say yes?",
+        "mode": "stance",
+        "no_mentions": True,
+        "scope": "All respondents",
+    },
+    {
+        "question": "What are the main reasons law students give?",
+        "mode": "themes",
+        "no_mentions": True,
+        "scope": "Law",
+        "lead": "coop",
+        "quotes": True,
+    },
+    {
+        "question": "What do students say about salary?",
+        "basis": "mentions",
+        "headline": "49 comments mention salary.",
+    },
     {
         "question": "most cited benefit by graduate vs undergraduate",
         "support": "enough",
@@ -678,6 +713,7 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("provider-requests", _provider_requests()))
     outcomes.append(("connections", _connections()))
     outcomes.append(("history-edit", _history_edit()))
+    outcomes.append(("topic-stop-list", _topic_stop_list()))
     outcomes.append(("quote-retrieval", _quote_retrieval(records)))
     outcomes.append(("quote-outside-slice", _quote_outside_slice(records)))
     outcomes.append(("grounding-retry", _grounding_retry(records)))
@@ -846,6 +882,21 @@ def _grounded_fallbacks(records) -> list[str]:
         found = [item for items in grounding_problems(text, result).values() for item in items]
         found += quote_slice_problems(result)
         problems.extend(f"{question!r}: {item}" for item in found)
+    return problems
+
+
+def _topic_stop_list() -> list[str]:
+    from pipeline.profile import topic_stop_words
+
+    problems = []
+    defaults = topic_stop_words()
+    for word in ("give", "gives", "say", "share", "percent", "students", "northeastern", "neu", "peers", "the"):
+        if word not in defaults:
+            problems.append(f"{word!r} is not in the default topic stop list")
+    if "salary" in defaults:
+        problems.append("salary is in the topic stop list")
+    if "tuition" not in topic_stop_words({"topic_stop_words": ["Tuition"]}):
+        problems.append("a profile cannot extend the topic stop list")
     return problems
 
 

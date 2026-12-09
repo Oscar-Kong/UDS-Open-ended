@@ -13,6 +13,7 @@ import unicodedata
 
 from pipeline.corpus import QUESTION, Record
 from pipeline import embeddings, retrieve
+from pipeline.profile import topic_stop_words
 from pipeline.hard_filter import FUNCTION, normalize
 
 # Patterns run on normalized text. Short theme words are whole tokens so
@@ -415,7 +416,7 @@ def answer(
         elif ungrouped:
             refusal = "needs_two_groups"
     else:
-        terms = residual
+        terms = _topic_terms(residual)
         if plan.get("refuse") in REFUSALS:
             refusal = plan["refuse"]
         elif plan.get("mode") == "compare" and len(groups) < 2:
@@ -666,9 +667,11 @@ _REQUEST_WORDS = {
 
 
 def _topic_terms(leftover: list[str]) -> list[str]:
+    """Mention topics: leftover words that are not question wording or stop words."""
+    stop = topic_stop_words()
     terms = []
     for token in leftover:
-        if token in _REQUEST_WORDS or len(token) < 3 or token in terms:
+        if token in _REQUEST_WORDS or token in stop or len(token) < 3 or token in terms:
             continue
         terms.append(token)
     return terms[:3]
