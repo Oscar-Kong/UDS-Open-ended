@@ -1338,6 +1338,8 @@ async function loadDatasets() {
   datasetId = payload.current || "";
   renderDatasetMenu();
   renderSurveyList();
+  if (String(datasetId).startsWith("survey:") && themeBuilder.hidden) openThemeBuilder();
+  else if (!String(datasetId).startsWith("survey:")) themeBuilder.hidden = true;
 }
 
 function renderDatasetMenu() {
@@ -1410,6 +1412,8 @@ async function chooseDataset(id) {
     latestModel = payload.library.model;
     renderLibrary(payload.library);
     renderDatasetMenu();
+    renderSurveyList();
+    openThemeBuilder();
     const switched = !document.getElementById("chat").hidden;
     if (switched) newChat();
     dataHint.textContent = `Now using ${payload.library.name} · ${payload.library.n.toLocaleString()} comments.${switched ? " Started a new chat." : ""}`;
@@ -1804,7 +1808,7 @@ surveyMap.addEventListener("submit", async (event) => {
     applySurveyPayload(payload);
     document.getElementById("survey-status").textContent =
       `Now using ${payload.library.name} · ${payload.library.n.toLocaleString()} comments. Next, approve the themes to count.`;
-    if (typeof openThemeBuilder === "function") openThemeBuilder();
+    openThemeBuilder();
   } catch {
     status.textContent = "The server did not answer. Check that it is still running.";
   } finally {
@@ -1855,6 +1859,169 @@ function renderSurveyList() {
     row.append(remove);
     list.append(row);
   });
+}
+
+// Theme builder (5e): code suggests, the person renames, edits keywords, merges or rejects.
+// Only approved themes are counted.
+const themeBuilder = document.getElementById("theme-builder");
+let themeState = null;
+
+async function openThemeBuilder(refresh = false) {
+  if (!String(datasetId).startsWith("survey:")) {
+    themeBuilder.hidden = true;
+    return;
+  }
+  themeBuilder.hidden = false;
+  themeBuilder.replaceChildren(el("p", "import-status", refresh ? "Looking for themes again…" : "Looking for themes in the comments…"));
+  try {
+    const response = refresh
+      ? await fetch("/api/themes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "suggest" }) })
+      : await fetch("/api/themes");
+    const payload = await response.json();
+    if (!response.ok) {
+      themeBuilder.replaceChildren(el("p", "import-status", payload.error || "Themes could not be read."));
+      return;
+    }
+    themeState = payload;
+    renderThemeBuilder();
+  } catch {
+    themeBuilder.replaceChildren(el("p", "import-status", "The server did not answer. Check that it is still running."));
+  }
+}
+
+function themeDecision(card) {
+  return {
+    id: card.dataset.id,
+    label: card.querySelector(".theme-label").value.trim(),
+    keywords: card.querySelector(".theme-keywords").value.split(",").map((word) => word.trim()).filter(Boolean),
+    status: card.querySelector(".theme-status").value === "merge" ? "suggested" : card.querySelector(".theme-status").value,
+    merge_into: card.querySelector(".theme-status").value === "merge" ? card.querySelector(".theme-merge").value : "",
+  };
+}
+
+function renderThemeBuilder() {
+  const state = themeState;
+  themeBuilder.replaceChildren();
+  themeBuilder.append(el("h3", "", "4. Approve the themes to count"));
+  themeBuilder.append(el("p", "lede", "Code found these themes from the words people use most. Rename them, edit the keywords (comma-separated), merge two into one, or reject them. Only approved themes are counted; until you save at least one, answers cover the number of comments (and yes/no, for a yes/no question) only."));
+  const naming = state.naming || {};
+  themeBuilder.append(el("p", "theme-naming-note", naming.on
+    ? `Name suggestions use ${naming.connection || "the active connection"} (${naming.model || "its model"}) and send it at most ${naming.max_quotes} quotations from that theme. A suggested name is used only if you keep it and approve the theme.`
+    : "LLM name suggestions are off. To turn them on, set THEME_NAMING=llm in .env and use a connection with a key."));
+  const cards = el("div", "theme-cards");
+  const live = (state.candidates || []).filter((item) => item.status !== "merged");
+  live.forEach((item) => cards.append(themeCard(item, live, naming)));
+  if (!live.length) cards.append(el("p", "import-status", "No themes stood out. Use “Suggest again” after the file changes, or add keywords to a theme yourself."));
+  themeBuilder.append(cards);
+  const status = el("p", "import-status", state.approved && state.approved.length
+    ? `Counted now: ${state.approved.join(", ")}.`
+    : "No theme is approved yet.");
+  status.id = "theme-status";
+  status.setAttribute("role", "status");
+  const actions = el("div", "survey-actions");
+  const save = el("button", "solid", "Save themes");
+  save.type = "button";
+  save.id = "theme-save";
+  save.addEventListener("click", saveThemes);
+  const again = el("button", "", "Suggest again");
+  again.type = "button";
+  again.addEventListener("click", () => openThemeBuilder(true));
+  actions.append(save, again);
+  themeBuilder.append(status, actions);
+}
+
+function themeCard(item, all, naming) {
+  const card = el("article", `theme-card${item.status === "approved" ? " is-approved" : ""}${item.status === "rejected" ? " is-rejected" : ""}`);
+  card.dataset.id = item.id;
+  const head = el("header");
+  const label = el("input", "theme-label");
+  label.type = "text";
+  label.value = item.label;
+  label.setAttribute("aria-label", `Name of theme ${item.label}`);
+  const count = el("span", "count", `${item.count.toLocaleString()} comments`);
+  const choice = el("select", "theme-status");
+  choice.setAttribute("aria-label", `Decision for ${item.label}`);
+  [["suggested", "Not decided"], ["approved", "Approve"], ["rejected", "Reject"], ["merge", "Merge into…"]].forEach(([value, text]) => choice.add(new Option(text, value)));
+  choice.value = item.status === "approved" || item.status === "rejected" ? item.status : "suggested";
+  const merge = el("select", "theme-merge");
+  merge.setAttribute("aria-label", `Merge ${item.label} into`);
+  all.filter((other) => other.id !== item.id).forEach((other) => merge.add(new Option(other.label, other.id)));
+  merge.hidden = true;
+  choice.addEventListener("change", () => {
+    merge.hidden = choice.value !== "merge";
+    card.classList.toggle("is-approved", choice.value === "approved");
+    card.classList.toggle("is-rejected", choice.value === "rejected");
+  });
+  head.append(label, count, choice, merge);
+  card.append(head);
+  const words = el("label", "keywords", "Keywords");
+  const keywords = el("input", "theme-keywords");
+  keywords.type = "text";
+  keywords.value = (item.keywords || []).join(", ");
+  words.append(keywords);
+  card.append(words);
+  const quotes = el("div", "theme-quotes");
+  const showQuotes = (list) => {
+    quotes.replaceChildren(...(list || []).map((quote) => el("blockquote", "", quote.text)));
+  };
+  showQuotes(item.quotes);
+  const row = el("div", "row-actions");
+  const recount = el("button", "", "Update count");
+  recount.type = "button";
+  recount.addEventListener("click", async () => {
+    const list = keywords.value.split(",").map((word) => word.trim()).filter(Boolean);
+    const response = await fetch("/api/themes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "preview", keywords: list }) });
+    const payload = await response.json();
+    if (!response.ok) return;
+    count.textContent = `${payload.count.toLocaleString()} comments`;
+    showQuotes(payload.quotes);
+  });
+  row.append(recount);
+  if (naming.on) {
+    const ask = el("button", "", "Suggest a name");
+    ask.type = "button";
+    ask.title = `Sends at most ${naming.max_quotes} quotations to ${naming.connection}`;
+    const suggestion = el("span", "count");
+    ask.addEventListener("click", async () => {
+      suggestion.textContent = `Asking ${naming.connection}…`;
+      const list = keywords.value.split(",").map((word) => word.trim()).filter(Boolean);
+      const response = await fetch("/api/themes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "name", keywords: list }) });
+      const payload = await response.json();
+      if (!response.ok) {
+        suggestion.textContent = payload.error || "No name came back.";
+        return;
+      }
+      suggestion.textContent = `${payload.connection} suggests “${payload.suggested_name}” (from ${payload.quotes_sent} quotations). `;
+      const use = el("button", "", "Use this name");
+      use.type = "button";
+      use.addEventListener("click", () => {
+        label.value = payload.suggested_name;
+        suggestion.textContent = "Name filled in. Approve the theme and save to use it.";
+      });
+      suggestion.append(use);
+    });
+    row.append(ask, suggestion);
+  }
+  card.append(quotes, row);
+  return card;
+}
+
+async function saveThemes() {
+  const status = document.getElementById("theme-status");
+  const decisions = [...themeBuilder.querySelectorAll(".theme-card")].map(themeDecision);
+  status.textContent = "Saving…";
+  const response = await fetch("/api/themes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "save", decisions }) });
+  const payload = await response.json();
+  if (!response.ok) {
+    status.textContent = payload.error || "The themes could not be saved.";
+    return;
+  }
+  themeState = payload;
+  renderThemeBuilder();
+  if (payload.library) renderLibrary(payload.library);
+  document.getElementById("theme-status").textContent = payload.approved.length
+    ? `Saved. Counted now: ${payload.approved.join(", ")}.`
+    : "Saved. No theme is approved, so answers do not rank themes.";
 }
 
 let connections = { active: "", connections: [] };

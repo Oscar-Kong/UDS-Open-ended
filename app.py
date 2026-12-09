@@ -22,8 +22,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from pipeline import embeddings, mapping, profiles, uploads
-from pipeline.chat import chat_title, reply
+from pipeline import embeddings, mapping, profiles, themes, uploads
+from pipeline.chat import _ask, chat_title, failure_reason, reply
 from pipeline.corpus import DATA_PATH, load, load_reader, load_rows, survey_question
 from pipeline.datasets import UPLOAD_ID, Datasets
 from pipeline.datasets import public as public_dataset
@@ -238,6 +238,13 @@ def _env_embeddings() -> str:
     return embeddings.status()
 
 
+def _env_theme_naming() -> str:
+    """THEME_NAMING=off (default) or llm: the LLM may suggest a theme name from at most 8 quotes."""
+    env = load_env(ROOT / ".env")
+    mode = (env.get("THEME_NAMING") or os.environ.get("THEME_NAMING") or "off").strip().lower()
+    return "llm" if mode == "llm" else "off"
+
+
 def _env_planner() -> str:
     env = load_env(ROOT / ".env")
     return (env.get("LLM_PLANNER") or DEFAULT_SETTINGS["planner"]).strip().lower()
@@ -420,6 +427,7 @@ def load_settings() -> dict:
         "model": conn.get("model") or DEFAULT_SETTINGS["model"],
         "planner": _env_planner(),
         "embeddings": _env_embeddings(),
+        "theme_naming": _env_theme_naming(),
     }
 
 
@@ -452,6 +460,7 @@ def public_settings(settings: dict | None = None) -> dict:
         "model": settings.get("model") or DEFAULT_SETTINGS["model"],
         "planner": settings.get("planner") or DEFAULT_SETTINGS["planner"],
         "embeddings": settings.get("embeddings") or "off",
+        "theme_naming": settings.get("theme_naming") or "off",
         "keys": keys,
         "connection": active["name"] if active else "",
         "location": active["location"] if active else "",
@@ -649,6 +658,68 @@ def delete_survey(dataset_id: str) -> dict:
     return {**datasets_payload(), "library": library}
 
 
+def _survey_profile() -> dict:
+    profile = profiles.active()
+    if not LIBRARY.current().startswith(SURVEY_PREFIX) or profile["id"] == profiles.DEFAULT_ID:
+        raise ValueError("Themes are set in the Library for an uploaded survey. The advantage survey's themes are built in.")
+    return profile
+
+
+def themes_payload(refresh: bool = False) -> dict:
+    """The theme builder screen: candidates with counts and quotes, the approved themes, and naming."""
+    profile = _survey_profile()
+    _, records = LIBRARY.snapshot()
+    candidates = profile.get("theme_candidates")
+    if refresh or not candidates:
+        approved = {theme["id"] for theme in profile.get("themes") or []}
+        candidates = [item for item in themes.propose(records, profile) if item["id"] not in approved]
+        candidates = [
+            {**theme_item, "status": "approved", "count": themes.count(records, theme_item["keywords"])[0],
+             "quotes": themes.sample_quotes(themes.count(records, theme_item["keywords"])[1])}
+            for theme_item in (
+                {"id": theme["id"], "label": theme["label"], "keywords": theme.get("keywords") or []}
+                for theme in profile.get("themes") or []
+            )
+        ] + candidates
+    settings = load_settings()
+    naming = settings.get("theme_naming") == "llm" and bool(settings.get("api_key"))
+    return {
+        "profile": profile["id"],
+        "candidates": candidates,
+        "approved": [theme["label"] for theme in profile.get("themes") or []],
+        "naming": {"on": naming, "setting": settings.get("theme_naming"), "connection": public_settings(settings).get("connection") or "",
+                   "model": model_used(settings), "max_quotes": themes.MAX_NAMING_QUOTES},
+    }
+
+
+def save_themes(decisions: list) -> dict:
+    profile = _survey_profile()
+    _, records = LIBRARY.snapshot()
+    updated = themes.apply_decisions(profile, list(decisions or []), records)
+    mapping.save_profile(updated)
+    profiles.activate(updated)
+    name, records = LIBRARY.snapshot()
+    return {**themes_payload(), "library": status(name, records)}
+
+
+def name_theme(body: dict) -> dict:
+    profile = _survey_profile()
+    settings = load_settings()
+    if settings.get("theme_naming") != "llm":
+        raise ValueError("LLM theme names are off. Set THEME_NAMING=llm in .env to turn them on.")
+    if not settings.get("api_key"):
+        raise ValueError("No LLM connection with a key is active, so no name can be suggested.")
+    _, records = LIBRARY.snapshot()
+    candidate = {"keywords": [str(word) for word in body.get("keywords") or []]}
+
+    def ask(system: str, user: str) -> str:
+        return _ask(system, user, settings, max_tokens=24, timeout=30)
+
+    result = themes.llm_name(candidate, records, ask)
+    return {**result, "connection": public_settings(settings).get("connection") or "", "model": model_used(settings),
+            "profile": profile["id"]}
+
+
 def public_profile() -> dict:
     """What the page shows from the active profile: names, samples, placeholder."""
     profile = profiles.active()
@@ -682,6 +753,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/settings":
             self._json(public_settings())
+            return
+        if path == "/api/themes":
+            try:
+                self._json(themes_payload())
+            except ValueError as exc:
+                self._json({"error": str(exc)}, 400)
             return
         if path == "/api/connections":
             self._json(CONNECTIONS.public())
@@ -878,6 +955,25 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": str(exc)}, 400)
                 return
             self._json({**datasets_payload(), "library": library})
+            return
+        if path == "/api/themes":
+            action = str(body.get("action") or "")
+            try:
+                if action == "suggest":
+                    self._json(themes_payload(refresh=True))
+                elif action == "preview":
+                    _, records = LIBRARY.snapshot()
+                    total, hits = themes.count(records, [str(word) for word in body.get("keywords") or []])
+                    self._json({"count": total, "quotes": themes.sample_quotes(hits)})
+                elif action == "save":
+                    self._json(save_themes(body.get("decisions") or []))
+                elif action == "name":
+                    self._json(name_theme(body))
+                else:
+                    self._json({"error": "Unknown theme action."}, 400)
+            except Exception as exc:  # noqa: BLE001 — plain message to the screen
+                message = str(exc) if isinstance(exc, ValueError) else failure_reason(exc, load_settings())
+                self._json({"error": message}, 400)
             return
         if path == "/api/survey":
             action = str(body.get("action") or "create")

@@ -141,6 +141,8 @@ Other surveys can be uploaded as a CSV or Excel (.xlsx) file, up to 50 MB. The f
 
 After an upload, the Library shows every column with sample values and a best guess at what it is: the comments, the response id, the year, up to three group columns, or a rating. Confirm or change each guess. Columns that look like race, gender, ethnicity, or sex are never loaded.
 
+Then choose the question type (yes/no + explain, open question, or rating + explain) and approve the themes to count. The app suggests themes from the words people use most, each with a count and three quotations; rename, edit the keywords, merge, or reject them. Only approved themes are counted. `THEME_NAMING=llm` in `.env` lets the active LLM connection suggest a theme name from at most 8 quotations; it is off by default, and a suggested name is used only after you approve it.
+
 ## Stages after this
 
 1. Embed the explanation bucket with a small local model (`bge-small-en-v1.5` or MiniLM), after collapsing duplicate wording. Cluster, and split the co-op cluster.

@@ -11,6 +11,7 @@ on a few questions, and can also check a written summary against it.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import re
 import sys
 from pathlib import Path
@@ -728,6 +729,7 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("uploads", _uploads_check()))
     outcomes.append(("column-mapping", _mapping_check()))
     outcomes.append(("question-types", _question_types_check(records)))
+    outcomes.append(("theme-builder", _theme_builder_check()))
     outcomes.append(("brevity-range", _brevity_range(records)))
     outcomes.append(("history-source", _history_source()))
     outcomes.append(("model-used", _model_used()))
@@ -1202,6 +1204,153 @@ def _question_types_check(records) -> list[str]:
     again = answer(records, "How many say yes, and how many say no?")
     if again.get("summary") != uds.get("summary"):
         problems.append("the UDS stance answer changed after switching survey types")
+    return problems
+
+
+def _recount(rows: list[dict], column: str, keywords: list[str]) -> int:
+    """Independent of themes.count: classify each raw comment and match the keywords' regexes."""
+    from pipeline.hard_filter import classify
+
+    patterns = [re.compile(rf"\b{re.escape(word)}(?:s|es|ed|ing|ly)?\b") for word in keywords]
+    total = 0
+    for row in rows:
+        judged = classify(row.get(column) or "")
+        if judged["bucket"] in {"pass", "label_only"} and any(p.search(judged["normalized"]) for p in patterns):
+            total += 1
+    return total
+
+
+def _theme_builder_check() -> list[str]:
+    """Suggestions match the made-up themes; only approved, merged themes are counted;
+    naming by LLM is off by default and never applies a name by itself; approvals persist."""
+    import json as _json
+    import subprocess
+    import tempfile
+
+    from pipeline import mapping, profiles, themes
+    from pipeline.chat import reply
+    from tests import synthetic
+
+    problems = []
+    pool = {}
+    for theme, texts in synthetic._HOUSING_TEXT.items():
+        for text in texts:
+            pool[text[:30]] = theme
+    for text, theme in zip(synthetic.HOUSING_TYPOS, ("maintenance", "roommates", "cost")):
+        pool[text[:30]] = theme
+    raw = synthetic.housing_rows()
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            profile, records, _ = _synthetic_survey("housing", "open", Path(folder))
+            profiles.activate(profile)
+            texts = {record.text for record in records}
+            suggested = themes.propose(records, profile)
+            found = {}
+            for item in suggested:
+                total, hits = themes.count(records, item["keywords"])
+                if total != item["count"] or total != _recount(raw, "Comment", item["keywords"]):
+                    problems.append(f"suggestion {item['label']} count {item['count']} does not match a recount")
+                if not item["quotes"] or any(quote["text"] not in texts for quote in item["quotes"]):
+                    problems.append(f"suggestion {item['label']} has a quotation that is not in the data")
+                sources = Counter(pool.get(record.text[:30], "other") for record in hits)
+                theme, top = sources.most_common(1)[0]
+                if top / max(total, 1) >= 0.8:
+                    found.setdefault(theme, item)
+            for theme, item in found.items():
+                if len(item["quotes"]) != 3:
+                    problems.append(f"the {theme} suggestion ({item['label']}) does not have 3 quotations")
+            for theme in ("cost", "distance", "maintenance", "roommates", "noise"):
+                if theme not in found:
+                    problems.append(f"no suggestion matches the made-up {theme} theme")
+            out = reply(records, "What are the main themes?", {})
+            if "aren't set up" not in out["text"] or out.get("dashboard") or any(b["agent"] == "Reasons" for b in out["findings"]):
+                problems.append("before approval, a themes question ranked themes or did not say they aren't set up")
+            if "noise" not in found or "cost" not in found or "maintenance" not in found:
+                return problems
+            cost, maintenance, noise = found["cost"], found["maintenance"], found["noise"]
+            second_cost = next((item for item in suggested if item is not cost and item["id"] != cost["id"]
+                                and Counter(pool.get(r.text[:30]) for r in themes.count(records, item["keywords"])[1]).most_common(1)[0][0] == "cost"), None)
+            decisions = []
+            for item in suggested:
+                decision = {"id": item["id"], "label": item["label"], "keywords": item["keywords"], "status": "suggested"}
+                if item is cost:
+                    decision.update(status="approved", label="Cost of housing")
+                elif item is maintenance:
+                    decision["status"] = "approved"
+                elif item is noise:
+                    decision["status"] = "rejected"
+                elif second_cost is not None and item is second_cost:
+                    decision["merge_into"] = cost["id"]
+                decisions.append(decision)
+            if second_cost is None:
+                # No second cost-like suggestion: merge distance into maintenance to exercise merging.
+                for decision in decisions:
+                    if decision["id"] == found["distance"]["id"]:
+                        decision["merge_into"] = maintenance["id"]
+            updated = themes.apply_decisions(profile, decisions, records)
+            labels = [theme["label"] for theme in updated["themes"]]
+            if labels != ["Cost of housing", maintenance["label"]] and sorted(labels) != sorted(["Cost of housing", maintenance["label"]]):
+                problems.append(f"approved themes are {labels}")
+            profiles.activate(updated)
+            result = answer(records, "What are the main themes?")
+            counted = {theme["label"]: theme["explanations"] + theme["short_labels"] for theme in result["slices"][0]["themes"]}
+            for theme in updated["themes"]:
+                expected = _recount(raw, "Comment", theme["keywords"])
+                if counted.get(theme["label"], 0) != expected:
+                    problems.append(f"{theme['label']} counted {counted.get(theme['label'])}, recount {expected}")
+            merged_into = next(d["merge_into"] for d in decisions if d.get("merge_into"))
+            merged_from = next(d for d in decisions if d.get("merge_into"))
+            target = next(theme for theme in updated["themes"] if theme["id"] == merged_into)
+            if not set(merged_from["keywords"]) <= set(target["keywords"]):
+                problems.append("merging did not add the merged theme's keywords")
+            out = reply(records, "What are the main themes?", {})
+            shown = _json.dumps({"text": out["text"], "findings": out["findings"], "dashboard": out.get("dashboard")})
+            if noise["label"] in shown or "Noise" in shown:
+                problems.append("a rejected theme (Noise) appears in an answer")
+            if "aren't set up" in out["text"]:
+                problems.append("after approval, themes still read as not set up")
+            problems += [f"approved themes answer: {item}" for item in _hard_failures(out["accuracy"])]
+            edited = [dict(d) for d in decisions]
+            for decision in edited:
+                if decision["id"] == maintenance["id"]:
+                    decision["keywords"] = ["maintenance"]
+                    decision["merge_into"] = ""
+                if decision.get("merge_into") == maintenance["id"]:
+                    decision["merge_into"] = ""
+            narrowed = themes.apply_decisions(profile, edited, records)
+            before = next(t for t in updated["themes"] if t["id"] == maintenance["id"])
+            after = next(t for t in narrowed["themes"] if t["id"] == maintenance["id"])
+            if themes.count(records, after["keywords"])[0] >= themes.count(records, before["keywords"])[0]:
+                problems.append("editing a theme's keywords did not change its count")
+            # LLM naming: off by default; a fake model gets at most 8 quotations; the name waits for approval.
+            import app as app_module
+
+            if app_module._env_theme_naming() != "off" and "THEME_NAMING" not in __import__("os").environ:
+                problems.append("LLM theme naming is not off by default")
+            seen = {}
+
+            def fake(system, user):
+                seen["quotes"] = user.count("\n- ")
+                return "Housing costs"
+
+            named = themes.llm_name({"keywords": cost["keywords"] + ["room", "rent", "walk", "noise"]}, records, fake)
+            if seen.get("quotes", 99) > themes.MAX_NAMING_QUOTES or named["quotes_sent"] > themes.MAX_NAMING_QUOTES:
+                problems.append(f"the naming call received {seen.get('quotes')} quotations, more than 8")
+            if any(theme["label"] == named["suggested_name"] for theme in updated["themes"]):
+                problems.append("an LLM-suggested name was used before approval")
+            # Approvals live in the saved profile and load again in a fresh process.
+            path = mapping.save_profile(updated, Path(folder))
+            code = (
+                "import sys; sys.path.insert(0, %r); from pipeline import profiles; from pathlib import Path; "
+                "p = profiles.load(%r, Path(%r)); print('|'.join(t['label'] for t in p['themes']))"
+            ) % (str(ROOT), updated["id"], folder)
+            restarted = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30).stdout.strip()
+            if restarted.split("|") != labels:
+                problems.append(f"after a restart the profile has themes {restarted!r}, expected {labels}")
+            if not path.is_file():
+                problems.append("the profile with approvals was not saved")
+        finally:
+            profiles.activate(profiles.load(profiles.DEFAULT_ID))
     return problems
 
 
@@ -2365,6 +2514,16 @@ _REASON_CUES = {
     "cost": r"\bcost\b|\btuition\b|\bexpensive\b|\bdebt\b|\bstress\b|\bburnout\b",
     "faculty": r"\bfaculty\b|\bprofessors?\b|\bcourses?\b|\bcoursework\b|\bcurriculum\b",
 }
+def _reason_cues() -> dict[str, str]:
+    """The advantage survey's hand-written cues; for another survey, its approved themes' keywords."""
+    from pipeline import profiles
+
+    profile = profiles.active()
+    if profile["id"] == profiles.DEFAULT_ID:
+        return _REASON_CUES
+    return {theme["id"]: "|".join(theme["patterns"]) for theme in profile.get("themes") or [] if theme.get("patterns")}
+
+
 _LEAD_WORDS = r"\b(?:leading|most common|most commonly|most often|most cited|most frequent|top reason|main reason|biggest reason|primary reason|chief reason)\b"
 _MORE = r"\b(?:more likely|higher|more|greater)\b"
 _LESS = r"\b(?:less likely|lower|fewer|less|smaller)\b"
@@ -2452,7 +2611,7 @@ def _entities(text: str) -> list[tuple[int, tuple[str, str]]]:
     ):
         found.extend((m.start(), ("level", level)) for m in re.finditer(pattern, folded))
     found.extend((m.start(), ("year", m.group())) for m in re.finditer(r"\b20\d\d\b", folded))
-    for theme_id, pattern in _REASON_CUES.items():
+    for theme_id, pattern in _reason_cues().items():
         found.extend((m.start(), ("reason", theme_id)) for m in re.finditer(pattern, folded))
     unique = {}
     for at, entity in found:
