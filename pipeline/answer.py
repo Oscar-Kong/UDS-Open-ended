@@ -480,7 +480,125 @@ def answer(
     payload["method"] = METHOD
     payload["survey_question"] = QUESTION
     payload["followups"] = [item for item in FOLLOWUPS if item.lower() != text.lower()][:3]
+    payload["summary"] = fallback_summary(payload)
     return payload
+
+
+def fallback_summary(payload: dict) -> str:
+    """The no-key / LLM-failed summary: 2-3 plain sentences from counted figures only.
+
+    Sentence 1 is the headline (the direct answer). Sentence 2 is the main
+    supporting fact or difference, and an optional third adds context. A
+    refusal stays 1-2 sentences. Shown figures are not repeated past the
+    headline, so the side panel is not read back number by number.
+    """
+    headline = (payload.get("summary") or payload.get("headline") or "").strip()
+    slices = payload.get("slices") or []
+    if payload.get("mode") == "unsupported" or payload.get("support") == "insufficient" or not slices:
+        return headline
+    if payload.get("basis") == "mentions":
+        sentences = _split(headline)
+        topic = (payload.get("mentions") or {}).get("topic") or "that word"
+        sentences.append(
+            f"These counts cover only the comments that mention {topic}, which the survey does not count as a reason."
+        )
+    elif payload.get("mode") == "compare" and len(slices) >= 2:
+        sentences = _compare_fallback(headline, slices[0], slices[1])
+    elif payload.get("mode") == "stance":
+        sentences = _stance_fallback(headline, slices[0])
+    else:
+        sentences = _theme_fallback(headline, slices[0])
+    cleaned = []
+    for sentence in sentences:
+        sentence = sentence.strip()
+        if sentence and sentence not in cleaned:
+            cleaned.append(sentence)
+    return " ".join(cleaned[:3])
+
+
+def _split(text: str) -> list[str]:
+    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"\u201c'])", (text or "").strip())
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _public_yes(piece: dict) -> int:
+    stance = piece.get("stance") or {}
+    labeled = sum(stance.get(name, 0) for name in ("yes", "no", "mixed", "unsure"))
+    return round(100 * stance.get("yes", 0) / labeled) if labeled else 0
+
+
+def _public_lead(piece: dict) -> dict | None:
+    named = [theme for theme in piece.get("themes") or [] if theme.get("explanations")]
+    return max(named, key=lambda theme: theme["explanations"], default=None)
+
+
+def _stance_fallback(headline: str, piece: dict) -> list[str]:
+    stance = piece.get("stance") or {}
+    yes, no = stance.get("yes", 0), stance.get("no", 0)
+    if yes >= no:
+        second = "No answers were less common, and unsure or mixed answers made up a smaller part of the comments."
+    else:
+        second = "More students said no than yes, and unsure or mixed answers made up a smaller part of the comments."
+    return [headline, second]
+
+
+def _theme_fallback(headline: str, piece: dict) -> list[str]:
+    themes = [theme for theme in piece.get("themes") or [] if theme.get("explanations")]
+    sentences = [headline]
+    lead = themes[0] if themes else None
+    if lead:
+        by_count = sorted(themes, key=lambda theme: theme["explanations"], reverse=True)
+        ahead = [theme for theme in by_count if theme["explanations"] > lead["explanations"]]
+        behind = [theme for theme in by_count if theme is not lead and theme["explanations"] < lead["explanations"]][:2]
+        strong = lead.get("share", 0) >= 35 or lead.get("focus")
+        if ahead:
+            names = ahead[0]["label"].lower()
+            if len(ahead) > 1:
+                names = ", ".join(theme["label"].lower() for theme in ahead[:2])
+            sentences.append(f"{_cap(names)} {'come' if len(ahead) > 1 else 'comes'} up more often across all the comments.")
+        elif not strong and len(themes) >= 2:
+            sentences.append(
+                f"{_cap(lead['label'])} and {themes[1]['label'].lower()} come up most often, with others close behind."
+            )
+        elif behind:
+            tail = behind[0]["label"].lower()
+            if len(behind) > 1:
+                tail += " and " + behind[1]["label"].lower()
+            sentences.append(f"{_cap(tail)} {'are' if len(behind) > 1 else 'is'} the next most common, well behind it.")
+    yes = _public_yes(piece)
+    if yes > 50:
+        sentences.append("Most of these students opened their comment with yes.")
+    elif 0 < yes < 50:
+        sentences.append("More of these students opened their comment with no than yes.")
+    if len(sentences) < 2:
+        sentences.append("The comments do not point to one clear reason beyond this.")
+    return sentences
+
+
+def _compare_fallback(headline: str, left: dict, right: dict) -> list[str]:
+    sentences = [headline]
+    about_reason = "name" in headline.lower() or "came up" in headline.lower()
+    left_lead, right_lead = _public_lead(left), _public_lead(right)
+    if about_reason:
+        left_yes, right_yes = _public_yes(left), _public_yes(right)
+        if abs(left_yes - right_yes) <= 2:
+            sentences.append(
+                f"{_cap(plain_group(left['label']))} and {plain_group(right['label'])} were about equally likely to say yes."
+            )
+        else:
+            low, high = (left, right) if left_yes < right_yes else (right, left)
+            sentences.append(
+                f"{_cap(plain_group(low['label']))} were also less likely to say yes than {plain_group(high['label'])}."
+            )
+    elif left_lead and right_lead:
+        if left_lead["id"] == right_lead["id"]:
+            sentences.append(f"Both groups most often name {left_lead['label'].lower()}.")
+        else:
+            sentences.append(
+                f"{_cap(plain_group(left['label']))} most often name {left_lead['label'].lower()}, "
+                f"and {plain_group(right['label'])} most often name {right_lead['label'].lower()}."
+            )
+    return sentences
 
 
 def _has_words(text: str) -> bool:

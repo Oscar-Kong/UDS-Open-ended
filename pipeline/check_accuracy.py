@@ -296,6 +296,13 @@ SUMMARY_CASES = [
         "brevity": False,
     },
     {
+        "id": "one-sentence",
+        "question": "What is the main reason students feel they have an advantage?",
+        "text": "Students name co-op and internships more than any other advantage.",
+        "ok": True,
+        "brevity": True,
+    },
+    {
         "id": "spelled-number",
         "question": "How many say yes, and how many say no?",
         "text": "Nine thousand nine hundred thirty-one respondents say yes.",
@@ -334,7 +341,8 @@ SUMMARY_CASES = [
     {
         "id": "language-good",
         "question": "What changed in the reasons after 2020?",
-        "text": "Co-op and internships came up about as often in both periods ({coop_a}% vs {coop_b}%).",
+        "text": "Co-op and internships came up about as often in both periods ({coop_a}% vs {coop_b}%). "
+        "Students in the later period were a little less likely to say yes.",
         "ok": True,
         "brevity": False,
         "language": False,
@@ -349,7 +357,8 @@ SUMMARY_CASES = [
     {
         "id": "compare-gap",
         "question": "How do undergraduate and graduate students differ?",
-        "text": "Graduate students were less likely to say yes than undergraduates: {yes_b}% vs {yes_a}%.",
+        "text": "Graduate students were less likely to say yes than undergraduates: {yes_b}% vs {yes_a}%. "
+        "Both groups most often name co-op and internships.",
         "ok": True,
         "brevity": False,
         "language": False,
@@ -376,7 +385,7 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
         tidy = tidy_summary(text)
         if "tidy" in case and tidy != case["tidy"]:
             problems.append(f"tidy text is {tidy!r}, expected {case['tidy']!r}")
-        scored = score_output(result, text, records)
+        scored = score_output(result, tidy, records)
         if scored["ok"] != case["ok"]:
             problems.append(f"checks ok is {scored['ok']}, expected {case['ok']}")
         for name in ("brevity", "language"):
@@ -416,17 +425,28 @@ def _case_values(result: dict) -> dict:
 
 
 def _headline_language(records) -> list[str]:
-    """Every no-key headline follows the same language rules as an LLM summary."""
+    """Every no-key headline and fallback summary follows the language rules, and the fallback is 2-3 sentences."""
+    from pipeline.chat import split_sentences
+
     problems = []
     for case in CASES + WORDING_CASES:
         result = answer(records, case["question"])
         if result.get("error"):
             continue
-        headline = result.get("headline") or ""
-        for problem in language_problems(headline) + [
-            item for item in check_summary(headline, result) if item.startswith("number written")
-        ]:
-            problems.append(f"{case['question']!r}: {problem}")
+        for field in ("headline", "summary"):
+            text = result.get(field) or ""
+            for problem in language_problems(text) + [
+                item for item in check_summary(text, result) if item.startswith("number written")
+            ]:
+                problems.append(f"{case['question']!r} {field}: {problem}")
+        summary = result.get("summary") or ""
+        refusal = bool(result.get("refusal")) or result.get("support") == "insufficient" or result.get("mode") == "unsupported"
+        count = len(split_sentences(summary))
+        if refusal:
+            if not 1 <= count <= 2:
+                problems.append(f"{case['question']!r}: refusal summary has {count} sentences, expected 1 or 2")
+        elif not 2 <= count <= 3:
+            problems.append(f"{case['question']!r}: summary has {count} sentences, expected 2 or 3")
     return problems
 
 
@@ -452,8 +472,11 @@ def _spelled_retry(records) -> list[str]:
         outcome = chat._reply(records, question, {"api_key": "test"}, result)
         if outcome.get("source") != "filter" or not (outcome.get("accuracy") or {}).get("rejected"):
             problems.append("two spelled numbers did not fall back to the counted headline")
-        if outcome.get("text") != result.get("headline"):
-            problems.append("the fallback text is not the counted headline")
+        from pipeline.chat import tidy_summary
+
+        expected = tidy_summary(result.get("summary") or result.get("headline") or "")
+        if outcome.get("text") != expected:
+            problems.append("the fallback text is not the counted summary")
     finally:
         chat._complete = original
     return problems
@@ -705,8 +728,11 @@ def brevity_problems(text: str, result: dict) -> list[str]:
 
     problems = []
     sentences = split_sentences(text or "")
+    refusal = bool(result.get("refusal")) or result.get("support") == "insufficient" or result.get("mode") == "unsupported"
     if len(sentences) > BREVITY_SENTENCES:
         problems.append(f"the summary has {len(sentences)} sentences, more than {BREVITY_SENTENCES}")
+    if not refusal and len(sentences) < 2:
+        problems.append("the summary is a single sentence; it should be two or three")
     seen: list[set[str]] = []
     for sentence in sentences:
         words = set(normalize(sentence).split())

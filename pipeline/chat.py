@@ -22,9 +22,9 @@ from pipeline.planner import can_replace, needs_plan, plan_question
 SYSTEM = (
     "You write a short brief for a university leader about one Northeastern survey item. "
     "Code has already counted the comments; the reader sees those counts in a side panel and a chart beside your text. "
-    "Write one paragraph of 2 or 3 full sentences in plain, professional English that anyone can follow. "
-    "If the packet has a refusal, begin with that sentence word for word. Then write at most one more sentence, "
-    "and only about what the note or the Mentions finding says is available. Do not rank reasons after a refusal. "
+    "Write one paragraph in plain, professional English that anyone can follow: at least two full sentences and no more than three. "
+    "If the packet has a refusal, begin with that sentence word for word, then write at most one more sentence "
+    "about what the note or the Mentions finding says is available (a refusal may be one or two sentences). Do not rank reasons after a refusal. "
     "Otherwise, answer the question the reader asked, in its own terms, in the first sentence. "
     "Do not repeat figures the reader can already see in the side panel or chart: no comment counts and no list of percentages. "
     "Use a figure only when the question asks for it or when it shows a difference, and then give both values, "
@@ -211,7 +211,7 @@ def _with_accuracy(
 
 def _template(result: dict) -> dict:
     return {
-        "text": tidy_summary(result.get("headline") or ""),
+        "text": tidy_summary(result.get("summary") or result.get("headline") or ""),
         "quotes": _quotes(result),
         "source": "filter",
         "support": result.get("support"),
