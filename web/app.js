@@ -102,7 +102,8 @@ async function ask(text, edit = null) {
   if (!question || send.disabled) return;
   const token = viewToken;
   const requestChat = currentId;
-  const chosenModel = chatModel.value;
+  // With no key no model is used, so none is sent or saved with the chat.
+  const chosenModel = latestModel.has_key ? chatModel.value : "";
   empty.hidden = true;
   starters.hidden = true;
   clearEditButtons();
@@ -830,6 +831,7 @@ function statusLine(accuracy, modelName, source, dataset) {
   box.append(head);
   const body = el("div", "status-body");
   if (modelName) body.append(el("p", "", answered ? modelLabel(modelName) : `${modelLabel(modelName)} · showing the filtered counts`));
+  else if (!answered) body.append(el("p", "", NO_MODEL_LABEL));
   if (dataset) body.append(el("p", "", `Data · ${dataset}`));
   if (accuracy.read_as && accuracy.read_as.length) {
     const fixes = accuracy.read_as.map((item) => `“${item.from}” as “${item.to}”`).join(", ");
@@ -914,14 +916,21 @@ function setChatModel(name) {
   renderModelMenu();
 }
 
+const NO_MODEL_LABEL = "Counts only (no LLM)";
+
 function renderModelMenu() {
   const list = document.getElementById("model-list");
   const current = document.getElementById("model-current");
   const button = document.getElementById("model-button");
   if (!list || !current || !button) return;
   const value = chatModel.value;
-  current.textContent = modelLabel(value) || "Choose a model";
-  button.title = value || "";
+  const off = !latestModel.has_key;
+  // No key: no model answers, so the menu says so and cannot be opened.
+  current.textContent = off ? NO_MODEL_LABEL : modelLabel(value) || "Choose a model";
+  button.title = off ? "Add a connection with a key in Library to choose a model" : value || "";
+  button.disabled = off;
+  button.setAttribute("aria-disabled", off ? "true" : "false");
+  if (off) closeModelMenu();
   list.replaceChildren();
   [...chatModel.options].forEach((option) => {
     const row = document.createElement("button");
@@ -953,6 +962,7 @@ function closeModelMenu() {
 }
 
 function openModelMenu() {
+  if (!latestModel.has_key) return;
   const list = document.getElementById("model-list");
   const button = document.getElementById("model-button");
   list.hidden = false;
@@ -963,6 +973,7 @@ function openModelMenu() {
 
 function applyHint() {
   renderLlmStatus();
+  renderModelMenu();
   if (!latestModel.has_key) {
     hint.textContent = "Answers use the filtered counts until an LLM key is saved in Library.";
     return;
@@ -1031,6 +1042,7 @@ function renderLlmStatus() {
 // One line: where quotes go. The data and model live only in the ask bar (UI-8 item 5).
 function sideStatus() {
   renderLlmStatus();
+  renderModelMenu();
   document.getElementById("side-status").textContent = !latestModel.has_key
     ? "LLM off · counts only"
     : isLocalEndpoint(latestModel.base_url)

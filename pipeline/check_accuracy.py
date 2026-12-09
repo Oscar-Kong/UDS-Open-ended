@@ -726,6 +726,7 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("topic-stop-list", _topic_stop_list()))
     outcomes.append(("brevity-range", _brevity_range(records)))
     outcomes.append(("history-source", _history_source()))
+    outcomes.append(("model-used", _model_used()))
     outcomes.append(("quote-retrieval", _quote_retrieval(records)))
     outcomes.append(("quote-outside-slice", _quote_outside_slice(records)))
     outcomes.append(("grounding-retry", _grounding_retry(records)))
@@ -894,6 +895,18 @@ def _grounded_fallbacks(records) -> list[str]:
         found = [item for items in grounding_problems(text, result).values() for item in items]
         found += quote_slice_problems(result)
         problems.extend(f"{question!r}: {item}" for item in found)
+    return problems
+
+
+def _model_used() -> list[str]:
+    """With no key no model is saved or shown; with a key it is the chosen model."""
+    from app import model_used
+
+    problems = []
+    if model_used({"api_key": "", "model": "gpt-4o-mini"}, "gpt-4o-mini") != "":
+        problems.append("a model is reported as used when no key is set")
+    if model_used({"api_key": "k", "model": "gemma3:4b"}, "gemma3:4b") != "gemma3:4b":
+        problems.append("the chosen model is not reported when a key is set")
     return problems
 
 

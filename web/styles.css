@@ -1083,3 +1083,8 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 /* The ask bar shows one focus ring around the whole bar, not one inside it. */
 #composer textarea:focus-visible { outline: none; }
 #composer:focus-within { outline: 2px solid var(--color-ring); outline-offset: 2px; }
+
+/* No key: the Model menu says "Counts only (no LLM)" and cannot be opened. */
+.model-button:disabled { cursor: default; color: var(--color-subtle); }
+.model-button:disabled:hover { background: transparent; }
+.model-button:disabled svg { display: none; }

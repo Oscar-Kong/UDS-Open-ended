@@ -158,6 +158,13 @@ ENV_KEY_NAMES = ("LLM_API_KEY", "DASH_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_API
 CONNECTIONS_PATH = DATA / "connections.json"
 
 
+def model_used(settings: dict, requested: str = "") -> str:
+    """The model that answers: none when no key is set, since the counts are shown instead."""
+    if not (settings.get("api_key") or "").strip():
+        return ""
+    return settings.get("model") or requested or ""
+
+
 def _env_embeddings() -> str:
     """EMBEDDINGS=off (default) or local. Local re-ranks quotations only, and only if installed."""
     env = load_env(ROOT / ".env")
@@ -624,9 +631,11 @@ class Handler(BaseHTTPRequestHandler):
                     return
             dataset, records = LIBRARY.snapshot()
             outcome = reply(records, message, settings)
+            # The model saved and shown is the one that was used: none without a key.
+            used_model = model_used(settings, model)
             if replace_last:
                 try:
-                    saved = CHATS.replace_last(chat_id, message, outcome, settings.get("model") or model, dataset)
+                    saved = CHATS.replace_last(chat_id, message, outcome, used_model, dataset)
                 except LookupError as exc:
                     self._json({"error": str(exc)}, 404)
                     return
@@ -634,7 +643,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"error": str(exc)}, 400)
                     return
             else:
-                saved = CHATS.append_turn(chat_id, message, outcome, settings.get("model") or model, dataset)
+                saved = CHATS.append_turn(chat_id, message, outcome, used_model, dataset)
             # A one-turn chat gets a model title, unless an edit kept a title the model wrote.
             if len(saved.get("messages") or []) == 2 and saved.get("title_source") != "model":
 
@@ -651,7 +660,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({
                 **outcome,
                 "chat_id": saved["id"],
-                "model": settings.get("model") or model,
+                "model": used_model,
                 "title": saved.get("title") or "",
                 "dataset": dataset,
                 "replaced": replace_last,
