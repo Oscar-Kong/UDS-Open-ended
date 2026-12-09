@@ -404,7 +404,9 @@ function statusLine(accuracy, modelName, source, dataset) {
   if (accuracy.note) body.append(el("p", "", accuracy.note));
   const list = el("ul", "");
   accuracy.checks.forEach((check) => {
-    list.append(el("li", check.ok ? "ok" : "bad", `${check.ok ? "Pass" : "Fail"} · ${check.label}. ${check.detail}`));
+    const word = !check.ok ? "Fail" : check.warn ? "Note" : "Pass";
+    const kind = !check.ok ? "bad" : check.warn ? "warn" : "ok";
+    list.append(el("li", kind, `${word} · ${check.label}. ${check.detail}`));
   });
   body.append(list);
   box.append(body);

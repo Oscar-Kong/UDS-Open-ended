@@ -8,6 +8,7 @@ chat endpoint and the model writes the short summary.
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -15,24 +16,35 @@ import urllib.request
 from pipeline.answer import answer
 from pipeline.check_accuracy import score_output
 from pipeline.corpus import QUESTION, Record
+from pipeline.hard_filter import normalize
 from pipeline.planner import can_replace, needs_plan, plan_question
 
 SYSTEM = (
-    "You explain statistical findings from one Northeastern survey item. "
-    "Separate passes already counted scope, stance, and reasons. "
-    "Write one paragraph of 2 to 4 sentences that explains those findings for a university reader. "
-    "The reader already sees the counts in a chart and a side panel, so do not walk through every figure. "
+    "You explain counted findings from one Northeastern survey item. "
+    "Separate passes already counted scope, stance, and reasons, and the reader sees those counts "
+    "in a side panel and a chart beside your text. "
+    "Write one short paragraph of 2 or 3 sentences for a university reader. "
     "Answer the question the reader asked, in its own terms, in the first sentence. "
-    "Then use at most three figures that support the answer, and end with one thing worth noticing: a gap, a caveat, or a surprise. "
+    "Do not repeat figures the reader can already see in the side panel or chart: no comment counts, "
+    "no explanation counts, and no list of percentages. "
+    "Use a figure only when it adds something the panel and chart do not show, such as the gap written in a Compare finding, "
+    "or when the question asks for that exact number, and then use at most one. "
+    "End with one thing worth noticing: a gap, a caveat, or a surprise. "
+    "Say each point once. Do not repeat or rephrase a sentence you already wrote. "
+    "Do not open with filler such as 'Based on the findings'. "
     "Use only numbers that appear in the findings. "
-    "When the findings compare two groups, name both groups and use the gap written in the Compare finding. "
+    "When the findings compare two groups, name both groups. "
     "When basis is mentions, the first sentence must say how many comments mention the topic, using the word mention. "
     "If the note says the survey does not count the topic, say that averages, salaries, or rates outside the findings cannot be given. "
     "If the packet has a note, follow it. "
     "If support is insufficient, write one or two sentences: say the comments do not answer the question, then what the note says. Do not rank reasons. "
-    "Do not invent themes, percentages, or quotations. Percentages already written in the findings may be used. Quotations are shown separately. "
-    "Do not use bullet points."
+    "Do not invent themes, percentages, or quotations. Quotations are shown separately. "
+    "Do not use bullet points or headings."
 )
+
+# The summary is a paragraph of a few sentences. Anything longer is cut here,
+# after duplicate sentences are dropped, so a wordy model still reads short.
+MAX_SENTENCES = 4
 
 TITLE = (
     "Name one saved chat about a Northeastern survey. "
@@ -79,7 +91,9 @@ def _reply(records: list[Record], message: str, settings: dict, result: dict) ->
     if not key:
         return _with_accuracy(_template(result), result, records, "Filtered counts")
     try:
-        text = _complete(message, packet, settings)
+        text = tidy_summary(_complete(message, packet, settings))
+        if not text:
+            raise RuntimeError("The LLM response did not include a summary.")
     except Exception as exc:  # noqa: BLE001 — one retry already ran inside _complete
         grounded = _template(result)
         reason = _short_error(exc)
@@ -94,6 +108,45 @@ def _reply(records: list[Record], message: str, settings: dict, result: dict) ->
         "dashboard": result.get("dashboard"),
     }
     return _with_accuracy(payload, result, records, "LLM")
+
+
+def tidy_summary(text: str) -> str:
+    """One plain paragraph: no bullets or headings, each sentence once, at most MAX_SENTENCES."""
+    lines = []
+    for line in (text or "").splitlines():
+        line = re.sub(r"^\s*(?:#{1,6}\s+|[-*\u2022]\s+|\d+[.)]\s+)", "", line).strip()
+        line = line.replace("**", "").replace("__", "")
+        if line:
+            lines.append(line)
+    flat = " ".join(" ".join(lines).split())
+    kept: list[str] = []
+    seen: list[set[str]] = []
+    for sentence in split_sentences(flat):
+        words = set(normalize(sentence).split())
+        if not words:
+            continue
+        if any(_same_point(words, earlier) for earlier in seen):
+            continue
+        kept.append(sentence)
+        seen.append(words)
+        if len(kept) == MAX_SENTENCES:
+            break
+    return " ".join(kept)
+
+
+def split_sentences(text: str) -> list[str]:
+    """Split after . ! or ? followed by a space and a capital letter, digit, or quotation mark."""
+    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"\u201c'])", (text or "").strip())
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _same_point(left: set[str], right: set[str]) -> bool:
+    """Near-identical wording: most words shared, or one sentence inside the other."""
+    small, large = sorted((left, right), key=len)
+    shared = len(small & large)
+    if shared == len(small) and len(small) >= 4:
+        return True
+    return shared / len(small | large) >= 0.8
 
 
 def _short_error(exc: Exception) -> str:
@@ -124,7 +177,7 @@ def _with_accuracy(payload: dict, result: dict, records: list[Record], source_la
 
 def _template(result: dict) -> dict:
     return {
-        "text": result.get("headline") or "",
+        "text": tidy_summary(result.get("headline") or ""),
         "quotes": _quotes(result),
         "source": "filter",
         "support": result.get("support"),
@@ -440,7 +493,7 @@ def chat_title(question: str, answer: str, settings: dict) -> str | None:
 
 def _complete(message: str, packet: dict, settings: dict) -> str:
     user = "Question:\n" + message + "\n\nPacket:\n" + json.dumps(packet, ensure_ascii=False)
-    return _ask(SYSTEM, user, settings, max_tokens=500, timeout=180)
+    return _ask(SYSTEM, user, settings, max_tokens=300, timeout=180)
 
 
 def _ask(system: str, user: str, settings: dict, *, max_tokens: int, timeout: int) -> str:

@@ -141,6 +141,96 @@ WORDING_CASES = [
     },
 ]
 
+# Pasted summaries scored without an LLM. "tidy" is the text after
+# chat.tidy_summary; "brevity" says whether a Brevity note is expected; "ok"
+# is the pass/fail of the three accuracy checks.
+SUMMARY_CASES = [
+    {
+        "id": "short-answer",
+        "question": "What is the main reason students feel they have an advantage?",
+        "text": "Co-op is the advantage students explain most often, well ahead of any other reason. "
+        "Few comments credit faculty or courses, which is worth checking before drawing conclusions about teaching.",
+        "ok": True,
+        "brevity": False,
+    },
+    {
+        "id": "restates-panel",
+        "question": "What is the main reason students feel they have an advantage?",
+        "text": "Of {comments:,} comments, {pass:,} are explanations, and co-op leads at {lead_share}%.",
+        "ok": True,
+        "brevity": True,
+    },
+    {
+        "id": "too-long",
+        "question": "How many say yes, and how many say no?",
+        "text": "Most students who take a clear position say yes. Few say no. Some are unsure. "
+        "Others give a mixed answer. Many comments give no position at all.",
+        "ok": True,
+        "brevity": True,
+    },
+    {
+        "id": "repeats-sentence",
+        "question": "How many say yes, and how many say no?",
+        "text": "Most students who take a clear position say yes. Most students who take a clear position say yes.",
+        "tidy": "Most students who take a clear position say yes.",
+        "ok": True,
+        "brevity": True,
+    },
+    {
+        "id": "bullets-stripped",
+        "question": "Where do students say there is no real advantage?",
+        "text": "- Some students see no real difference from peers at other schools.\n"
+        "- Those comments are a finding of their own, not leftovers.",
+        "tidy": "Some students see no real difference from peers at other schools. Those comments are a finding of their own, not leftovers.",
+        "ok": True,
+        "brevity": False,
+    },
+    {
+        "id": "insufficient-refusal",
+        "question": "What do law students in 2016 say about their advantage?",
+        "text": "These comments do not answer that: there are too few explanations from law students in 2016.",
+        "ok": True,
+        "brevity": False,
+    },
+    {
+        "id": "invented-number",
+        "question": "What is the main reason students feel they have an advantage?",
+        "text": "Co-op leads, and 123,456 students say so.",
+        "ok": False,
+    },
+]
+
+
+def check_summaries(records) -> list[tuple[str, list[str]]]:
+    """Score each pasted summary against its question's packet, with the side panel and chart attached."""
+    from pipeline.chat import _dashboard, _findings, tidy_summary
+
+    outcomes = []
+    for case in SUMMARY_CASES:
+        result = answer(records, case["question"])
+        result = {**result, "findings": _findings(result), "dashboard": _dashboard(result)}
+        piece = (result.get("slices") or [{}])[0]
+        themes = piece.get("themes") or []
+        text = case["text"].format(
+            comments=piece.get("n", 0),
+            **{"pass": (piece.get("buckets") or {}).get("pass", 0)},
+            lead_share=themes[0].get("share", 0) if themes else 0,
+        )
+        problems = []
+        tidy = tidy_summary(text)
+        if "tidy" in case and tidy != case["tidy"]:
+            problems.append(f"tidy text is {tidy!r}, expected {case['tidy']!r}")
+        scored = score_output(result, text, records)
+        if scored["ok"] != case["ok"]:
+            problems.append(f"checks ok is {scored['ok']}, expected {case['ok']}")
+        if "brevity" in case:
+            warned = any(check.get("warn") for check in scored["checks"])
+            if warned != case["brevity"]:
+                problems.append(f"brevity note is {warned}, expected {case['brevity']}")
+        outcomes.append((case["id"], problems))
+    return outcomes
+
+
 REFUSAL = (
     "don't answer",
     "do not answer",
@@ -204,7 +294,16 @@ def main() -> int:
         print(f"{status:4}  {label:7}  {case['question']}")
         for problem in problems:
             print(f"        {problem}")
-    print(f"\n{len(cases) - failures}/{len(cases)} passed")
+    total = len(cases)
+    if not args.question:
+        for case_id, problems in check_summaries(records):
+            total += 1
+            if problems:
+                failures += 1
+            print(f"{'pass' if not problems else 'fail':4}  summary  {case_id}")
+            for problem in problems:
+                print(f"        {problem}")
+    print(f"\n{total - failures}/{total} passed")
     return 1 if failures else 0
 
 
@@ -285,7 +384,80 @@ def score_output(result: dict, text: str, records) -> dict:
         fit = {"ok": True, "label": "Slice", "detail": "The summary does not refuse a slice that has enough comments."}
 
     checks = [numbers, quotations, fit]
-    return {"ok": all(item["ok"] for item in checks), "checks": checks}
+    ok = all(item["ok"] for item in checks)
+    notes = brevity_problems(text, result)
+    if notes:
+        detail = notes[0][:1].upper() + notes[0][1:] + "."
+        checks.append({"ok": True, "warn": True, "label": "Brevity", "detail": detail})
+    else:
+        checks.append({"ok": True, "label": "Brevity", "detail": "The summary is short and does not repeat the side panel or chart."})
+    return {"ok": ok, "checks": checks}
+
+
+# A summary longer than this, or one that restates more than one figure the
+# reader already sees, gets a Brevity note. It never fails the answer.
+BREVITY_SENTENCES = 3
+BREVITY_SHOWN_FIGURES = 1
+
+
+def brevity_problems(text: str, result: dict) -> list[str]:
+    """Notes for a long or repetitive summary. Figures count only if the side panel or chart shows them."""
+    from pipeline.chat import _same_point, split_sentences
+    from pipeline.hard_filter import normalize
+
+    problems = []
+    sentences = split_sentences(text or "")
+    if len(sentences) > BREVITY_SENTENCES:
+        problems.append(f"the summary has {len(sentences)} sentences, more than {BREVITY_SENTENCES}")
+    seen: list[set[str]] = []
+    for sentence in sentences:
+        words = set(normalize(sentence).split())
+        if words and any(_same_point(words, earlier) for earlier in seen):
+            problems.append("the summary repeats a sentence")
+            break
+        seen.append(words)
+    shown = displayed_numbers(result)
+    repeated = sorted({number for number in _numbers_in_text(text or "") if number in shown})
+    if len(repeated) > BREVITY_SHOWN_FIGURES:
+        listed = ", ".join(f"{number:,}" for number in repeated[:4])
+        problems.append(f"the summary restates {len(repeated)} figures already in the side panel or chart ({listed})")
+    return problems
+
+
+def displayed_numbers(result: dict) -> set[int]:
+    """Numbers the reader sees beside the summary: the side panel rows and the chart or table."""
+    shown: set[int] = set()
+    for block in result.get("findings") or []:
+        agent = block.get("agent")
+        lines = block.get("lines") or []
+        if agent == "Scope":
+            for line in lines:
+                match = re.match(r"([\d,]+) comments in this slice", line) or re.match(r"([\d,]+) explanations", line)
+                if match:
+                    shown.add(int(match.group(1).replace(",", "")))
+        elif agent == "Stance":
+            for line in lines:
+                clear = re.search(r"clear \(([\d,]+) comments\)", line)
+                yes = re.search(r"(\d+)% say yes", line)
+                no = re.search(r"([\d,]+) say no", line)
+                if yes:
+                    shown.add(int(yes.group(1)))
+                if clear and no:
+                    total = int(clear.group(1).replace(",", ""))
+                    if total:
+                        shown.add(round(100 * int(no.group(1).replace(",", "")) / total))
+        elif agent == "Reasons":
+            for line in lines[:3]:
+                share = re.search(r"\((\d+)% of explanations\)", line)
+                if share:
+                    shown.add(int(share.group(1)))
+    chart = result.get("dashboard") or {}
+    for row in chart.get("rows") or []:
+        for cell in [row.get("text") or ""] + list(row.get("values") or []):
+            shown.update(_numbers_in_text(str(cell)))
+        if isinstance(row.get("value"), int) and not isinstance(row.get("value"), bool):
+            shown.add(row["value"])
+    return shown
 
 
 def check_summary(text: str, result: dict) -> list[str]:
