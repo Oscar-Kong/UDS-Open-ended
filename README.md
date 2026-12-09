@@ -133,6 +133,10 @@ EMBEDDINGS=local
 
 `EMBEDDINGS_MODEL` picks another sentence-transformers model (the default is `sentence-transformers/all-MiniLM-L6-v2`). The model runs on this machine. The first run downloads the model files; comment text is never sent anywhere. There is no outside-endpoint option. Vectors are cached in `data/embeddings/` (git-ignored), so each comment is embedded once. If the setting is off, the package is missing, or the model fails, the app silently uses the BM25 order. `/api/settings` reports `embeddings` as `off`, `local`, or `unavailable`.
 
+## Dataset profiles
+
+Everything that belongs to one survey lives in a profile file: the survey question, which columns to read, the colleges, campuses, and levels with their other names, the year range, the reasons to count with their keyword patterns and review notes, the refusal wording, the start-screen questions, and whether sensitive columns (race, gender) may be used. The advantage survey's profile is `profiles/uds_advantage.json` and loads by default. A profile with a missing or wrong field is refused with a plain message naming the field.
+
 ## Stages after this
 
 1. Embed the explanation bucket with a small local model (`bge-small-en-v1.5` or MiniLM), after collapsing duplicate wording. Cluster, and split the co-op cluster.

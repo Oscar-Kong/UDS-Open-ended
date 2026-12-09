@@ -20,13 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from pipeline import answer as _answer  # noqa: E402
+from pipeline import profiles  # noqa: E402
 from pipeline.answer import (  # noqa: E402
-    CAMPUSES,
-    COLLEGES,
-    COMPILED,
-    META_WORDS,
-    REFUSALS,
-    THEMES,
     _REQUEST_WORDS,
     _distance_at_most,
     _focus_themes,
@@ -36,54 +32,46 @@ from pipeline.answer import (  # noqa: E402
     _short,
     vocabulary,
 )
-from pipeline.corpus import QUESTION  # noqa: E402
+from pipeline.corpus import survey_question  # noqa: E402
 from pipeline.hard_filter import FUNCTION, normalize  # noqa: E402
 
-LEVELS = ("undergraduate", "graduate", "law")
 MODES = ("themes", "stance", "compare")
-YEARS = (2016, 2026)
 TIMEOUT = 15
 
-# Words that let a group count as named in the question. Wider than the rule
-# parser's aliases on purpose: this only stops a model from adding a group.
-_COLLEGE_WORDS = {
-    "Khoury Coll of Comp Sciences": ["khoury", "ccis", "computer science", "cs"],
-    "College of Engineering": ["engineering", "engineers", "coe"],
-    "D'Amore-McKim School Business": ["damore", "mckim", "business", "dmsb"],
-    "Bouve College of Hlth Sciences": ["bouve", "health"],
-    "Coll of Soc Sci & Humanities": ["cssh", "social", "humanities"],
-    "Coll of Arts, Media & Design": ["camd", "arts", "media", "design"],
-    "Coll of Professional Studies": ["cps", "professional"],
-    "College of Science": ["science", "cos"],
-    "School of Law": ["law"],
-}
-_LEVEL_WORDS = {
-    "undergraduate": ["undergraduate", "undergraduates", "undergrad", "undergrads", "bachelor", "bachelors"],
-    "graduate": ["graduate", "graduates", "grad", "grads", "masters", "master", "phd", "doctoral"],
-    "law": ["law", "jd"],
-}
+# Survey tables come from the active profile, read at call time so a profile
+# switch takes effect. Group words are wider than the rule parser's aliases on
+# purpose: they only stop a model from adding a group the question did not name.
+def _levels() -> tuple[str, ...]:
+    return tuple(profiles.active()["levels"].get("names") or ())
 
-THEME_HELP = {
-    "coop": "co-op, internships",
-    "experience": "work or industry experience, real-world, hands-on",
-    "network": "network, alumni, connections",
-    "reputation": "name, brand, reputation, prestige",
-    "career": "hiring, resume, recruiting, career services, job offers",
-    "place": "global campuses, international, location, Boston",
-    "parity": "no real advantage, no difference, not unique",
-    "cost": "tuition, cost, debt, stress, burnout",
-    "faculty": "professors, faculty, courses, curriculum",
-}
+
+def _years() -> tuple[int, int]:
+    years = profiles.active()["years"]
+    return (years["first"], years["last"])
+
+
+def _college_words() -> dict[str, list[str]]:
+    return {college["name"]: list(college.get("planner_words") or college["aliases"]) for college in profiles.active()["colleges"]}
+
+
+def _level_words() -> dict[str, list[str]]:
+    return dict(profiles.active()["levels"].get("planner_words") or {})
+
+
+def _theme_help() -> dict[str, str]:
+    return {theme["id"]: theme.get("planner_help") or theme["label"] for theme in profiles.active()["themes"]}
+
+
 
 
 def _system() -> str:
-    colleges = "\n".join(f'- "{name}" (also: {", ".join(aliases)})' for name, aliases in COLLEGES)
-    campuses = ", ".join(f'"{label}"' for label, _ in CAMPUSES)
-    themes = "\n".join(f'- "{theme_id}": {THEME_HELP[theme_id]}' for theme_id, _, _ in THEMES)
+    colleges = "\n".join(f'- "{name}" (also: {", ".join(aliases)})' for name, aliases in _answer.COLLEGES)
+    campuses = ", ".join(f'"{label}"' for label, _ in _answer.CAMPUSES)
+    themes = "\n".join(f'- "{theme_id}": {_theme_help()[theme_id]}' for theme_id, _, _ in _answer.THEMES)
     return f"""You turn one question into a JSON query plan for a fixed survey dataset. You never see the data.
 
-Survey item: "{QUESTION}"
-Each row is one graduate's comment, with college, level, campus, and graduation year (2016 to 2026).
+Survey item: "{survey_question()}"
+Each row is one graduate's comment, with college, level, campus, and graduation year ({_years()[0]} to {_years()[1]}).
 
 Return only one JSON object, no prose, with exactly these keys:
 {{"mode": "themes", "colleges": [], "levels": [], "campuses": [], "year_from": null, "year_to": null,
@@ -101,7 +89,7 @@ themes (ids, only reasons the question asks about; synonyms count):
 {themes}
 Words like advantage, edge, perks, upper hand, benefit are the survey item itself, not a theme.
 topic_terms: up to 3 words copied from the question for a topic that no theme covers (for example salary, employers, pay). Correct spelling. Never generic words. If a theme covers the topic (price is cost, job hunting is career), use the theme and leave topic_terms empty; comments must contain every topic term, so extra terms shrink the answer.
-refuse: null, or one of "off_topic" (not about Northeastern students' advantages or experience at all), "no_field" (asks about a kind of student the file has no field for, such as international, first-generation, transfer, athletes, women, or a race), "needs_two_groups" (asks to compare or break down without naming two groups, such as "by college"), "needs_year" (asks what changed with no year), "outside_years" (names a year outside 2016 to 2026).
+refuse: null, or one of "off_topic" (not about Northeastern students' advantages or experience at all), "no_field" (asks about a kind of student the file has no field for, such as international, first-generation, transfer, athletes, women, or a race), "needs_two_groups" (asks to compare or break down without naming two groups, such as "by college"), "needs_year" (asks what changed with no year), "outside_years" (names a year outside {_years()[0]} to {_years()[1]}).
 For a question with several parts, plan the main part. A vague question about the survey is mode "themes" with empty lists."""
 
 
@@ -113,7 +101,7 @@ def needs_plan(question: str, result: dict, records=None) -> bool:
     if result.get("mode") == "breakdown":
         return False  # the rules read the grouping; a plan would only turn it back into a refusal
     if result.get("mode") == "unsupported":
-        return result.get("note") != REFUSALS["outside_years"]
+        return result.get("note") != _answer.REFUSALS["outside_years"]
     if result.get("basis") == "mentions":
         return True
     parsed = _parse(question, vocabulary(records) if records else None)
@@ -182,7 +170,7 @@ def validate(raw: dict, question: str) -> tuple[dict, list[str]]:
         name = _college(value)
         if name is None:
             dropped.append(f"college {value!r} is not in the list")
-        elif not _named(_COLLEGE_WORDS[name] + [alias for n, aliases in COLLEGES if n == name for alias in aliases], tokens):
+        elif not _named(_college_words()[name] + [alias for n, aliases in _answer.COLLEGES if n == name for alias in aliases], tokens):
             dropped.append(f"college {_short(name)} is not in the question")
         elif name not in colleges:
             colleges.append(name)
@@ -190,9 +178,9 @@ def validate(raw: dict, question: str) -> tuple[dict, list[str]]:
     levels = []
     for value in _strings(raw.get("levels")):
         level = value.lower().rstrip("s")
-        if level not in LEVELS:
+        if level not in _levels():
             dropped.append(f"level {value!r} is not in the list")
-        elif not _named(_LEVEL_WORDS[level], tokens):
+        elif not _named(_level_words()[level], tokens):
             dropped.append(f"level {level} is not in the question")
         elif level not in levels:
             levels.append(level)
@@ -200,7 +188,7 @@ def validate(raw: dict, question: str) -> tuple[dict, list[str]]:
     campuses = []
     for value in _strings(raw.get("campuses")):
         found = next(
-            ((label, alias) for label, alias in CAMPUSES if value.lower() in {label.lower(), alias, label.split(",")[0].lower()}),
+            ((label, alias) for label, alias in _answer.CAMPUSES if value.lower() in {label.lower(), alias, label.split(",")[0].lower()}),
             None,
         )
         if found is None:
@@ -211,9 +199,9 @@ def validate(raw: dict, question: str) -> tuple[dict, list[str]]:
             campuses.append(found[0])
 
     # Two groups are shown in the order the question names them, as the rules do.
-    colleges.sort(key=lambda name: _first_at(_COLLEGE_WORDS[name] + [a for n, al in COLLEGES if n == name for a in al], tokens))
-    levels.sort(key=lambda level: _first_at(_LEVEL_WORDS[level], tokens))
-    campuses.sort(key=lambda label: _first_at([alias for l, alias in CAMPUSES if l == label], tokens))
+    colleges.sort(key=lambda name: _first_at(_college_words()[name] + [a for n, al in _answer.COLLEGES if n == name for a in al], tokens))
+    levels.sort(key=lambda level: _first_at(_level_words()[level], tokens))
+    campuses.sort(key=lambda label: _first_at([alias for l, alias in _answer.CAMPUSES if l == label], tokens))
 
     written = [int(year) for year in re.findall(r"\b(?:19|20)\d{2}\b", question or "")]
 
@@ -225,8 +213,8 @@ def validate(raw: dict, question: str) -> tuple[dict, list[str]]:
         except (TypeError, ValueError):
             dropped.append(f"{name} {value!r} is not a year")
             return None
-        if not YEARS[0] <= number <= YEARS[1]:
-            dropped.append(f"{name} {number} is outside 2016–2026")
+        if not _years()[0] <= number <= _years()[1]:
+            dropped.append(f"{name} {number} is outside {_years()[0]}–{_years()[1]}")
             return None
         if not any(abs(number - seen) <= 1 for seen in written):
             dropped.append(f"{name} {number} is not in the question")
@@ -241,7 +229,7 @@ def validate(raw: dict, question: str) -> tuple[dict, list[str]]:
     pair = [y for y in (year(v, "compare_years") for v in (raw.get("compare_years") or [])[:2]) if y]
     pair = sorted(set(pair)) if len(set(pair)) == 2 else []
     split_year = year(raw.get("split_year"), "split_year")
-    if split_year is not None and split_year <= YEARS[0]:
+    if split_year is not None and split_year <= _years()[0]:
         dropped.append(f"split_year {split_year} leaves no earlier period")
         split_year = None
     if pair:
@@ -251,7 +239,7 @@ def validate(raw: dict, question: str) -> tuple[dict, list[str]]:
 
     themes = []
     for value in _strings(raw.get("themes")):
-        if value in {theme_id for theme_id, _, _ in THEMES} and value not in themes:
+        if value in {theme_id for theme_id, _, _ in _answer.THEMES} and value not in themes:
             themes.append(value)
         elif value not in themes:
             dropped.append(f"theme {value!r} is not in the list")
@@ -259,12 +247,12 @@ def validate(raw: dict, question: str) -> tuple[dict, list[str]]:
     terms = []
     for value in _strings(raw.get("topic_terms")):
         for term in normalize(value).split():
-            theme = next((theme_id for theme_id, _, patterns in COMPILED if any(p.search(term) for p in patterns)), None)
+            theme = next((theme_id for theme_id, _, patterns in _answer.COMPILED if any(p.search(term) for p in patterns)), None)
             if theme:
                 if theme not in themes:
                     themes.append(theme)
                 continue
-            if len(term) < 3 or term in META_WORDS or term in FUNCTION or term in _REQUEST_WORDS or term.isdigit():
+            if len(term) < 3 or term in _answer.META_WORDS or term in FUNCTION or term in _REQUEST_WORDS or term.isdigit():
                 continue
             if _generic(term):
                 continue
@@ -278,7 +266,7 @@ def validate(raw: dict, question: str) -> tuple[dict, list[str]]:
         # A topic search keeps only comments that also hit every focus theme, so a theme
         # the model inferred (employers -> career) would undercount the mentions.
         text = " ".join(tokens)
-        for theme_id, _, patterns in COMPILED:
+        for theme_id, _, patterns in _answer.COMPILED:
             if theme_id in themes and not any(pattern.search(text) for pattern in patterns):
                 themes.remove(theme_id)
                 dropped.append(f"theme {theme_id} would narrow the {' '.join(terms)} mentions")
@@ -286,10 +274,10 @@ def validate(raw: dict, question: str) -> tuple[dict, list[str]]:
     refuse = raw.get("refuse")
     if refuse in (None, "", "null", "none"):
         refuse = None
-    elif refuse not in REFUSALS:
+    elif refuse not in _answer.REFUSALS:
         dropped.append(f"refuse {refuse!r} is not in the list")
         refuse = None
-    elif refuse == "outside_years" and not any(not YEARS[0] <= y <= YEARS[1] for y in written):
+    elif refuse == "outside_years" and not any(not _years()[0] <= y <= _years()[1] for y in written):
         dropped.append("refuse outside_years with no such year in the question")
         refuse = None
 
@@ -331,7 +319,7 @@ def _strings(value) -> list[str]:
 
 def _college(value: str) -> str | None:
     folded = normalize(_fold_marks(value))
-    for name, aliases in COLLEGES:
+    for name, aliases in _answer.COLLEGES:
         if folded == normalize(_fold_marks(name)) or folded in aliases or folded == normalize(_short(name)):
             return name
     return None

@@ -12,10 +12,15 @@ from pipeline.hard_filter import BUCKET_LABELS, REASON_LABELS, classify
 ROOT = Path(__file__).resolve().parents[1]
 DATA_PATH = ROOT / "UDS_Cleaned.csv"
 
-QUESTION = (
-    "Do you feel Northeastern students have any advantages over "
-    "non-Northeastern peers? Please explain."
-)
+from pipeline import profiles  # noqa: E402
+
+# The survey question of the default profile. Code that may run on another
+# dataset calls survey_question() instead, so it follows the active profile.
+QUESTION = profiles.load(profiles.DEFAULT_ID)["survey_question"]
+
+
+def survey_question() -> str:
+    return profiles.active()["survey_question"]
 
 
 @dataclass(frozen=True)
@@ -68,17 +73,20 @@ def _pick(fieldnames: list[str], options: list[str]) -> str | None:
     return None
 
 
+def _columns() -> dict:
+    return profiles.active().get("columns") or {}
+
+
 def text_column(fieldnames: list[str]) -> str | None:
     """Find the open-ended comment column in an imported CSV."""
-    chosen = _pick(
-        fieldnames,
-        ["cleaned_text", "response_text", "response", "comment", "text", "answer"],
-    )
+    columns = _columns()
+    chosen = _pick(fieldnames, list(columns.get("text") or []))
     if chosen:
         return chosen
+    hints = [hint.lower() for hint in columns.get("text_hints") or []]
     for name in fieldnames:
         lowered = name.lower()
-        if "advantage" in lowered or "please explain" in lowered:
+        if any(hint in lowered for hint in hints):
             return name
     return None
 
@@ -90,16 +98,17 @@ def load(path: Path = DATA_PATH) -> list[Record]:
 
 def load_reader(reader: csv.DictReader) -> list[Record]:
     fieldnames = list(reader.fieldnames or [])
+    columns = _columns()
     comment_field = text_column(fieldnames)
     if not comment_field:
         raise ValueError("The CSV needs a comment column, such as cleaned_text or response_text.")
-    id_field = _pick(fieldnames, ["dummy id", "id", "response_id"])
-    year_field = _pick(fieldnames, ["year"])
-    college_field = _pick(fieldnames, ["college_desc", "college"])
-    campus_field = _pick(fieldnames, ["campus_desc", "campus"])
-    level_field = _pick(fieldnames, ["student_level_desc", "student_level", "level"])
-    degree_field = _pick(fieldnames, ["degree_desc", "degree"])
-    words_field = _pick(fieldnames, ["word_count"])
+    id_field = _pick(fieldnames, list(columns.get("id") or []))
+    year_field = _pick(fieldnames, list(columns.get("year") or []))
+    college_field = _pick(fieldnames, list(columns.get("college") or []))
+    campus_field = _pick(fieldnames, list(columns.get("campus") or []))
+    level_field = _pick(fieldnames, list(columns.get("level") or []))
+    degree_field = _pick(fieldnames, list(columns.get("degree") or []))
+    words_field = _pick(fieldnames, list(columns.get("words") or []))
 
     records: list[Record] = []
     seen: set[str] = set()

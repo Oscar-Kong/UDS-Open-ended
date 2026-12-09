@@ -865,9 +865,33 @@ async function loadLibrary() {
   libraryName = payload.name;
   latestModel = payload.model;
   renderLibrary(payload);
+  renderProfile(payload.profile);
   renderModel(payload.model, !modelSynced);
   modelSynced = true;
   await loadConnections();
+}
+
+// Start-screen questions and the ask-bar placeholder come from the active profile.
+function renderProfile(profile) {
+  if (!profile) return;
+  const placeholder = profile.placeholder || "Ask about the comments";
+  message.placeholder = placeholder;
+  const label = document.querySelector('label[for="message"]');
+  if (label) label.textContent = placeholder;
+  const groups = (profile.sample_questions || []).filter((group) => (group.questions || []).length);
+  if (!groups.length) return;
+  starters.replaceChildren(
+    ...groups.map((group) => {
+      const box = el("div", "sample-group");
+      box.append(el("h2", "", group.heading || "Try"));
+      group.questions.forEach((question) => {
+        const button = el("button", "", question);
+        button.type = "button";
+        box.append(button);
+      });
+      return box;
+    }),
+  );
 }
 
 function renderLibrary(payload) {

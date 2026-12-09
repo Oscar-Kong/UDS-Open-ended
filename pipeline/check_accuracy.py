@@ -724,6 +724,7 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("connections", _connections()))
     outcomes.append(("history-edit", _history_edit()))
     outcomes.append(("topic-stop-list", _topic_stop_list()))
+    outcomes.append(("profiles", _profiles_check(records)))
     outcomes.append(("brevity-range", _brevity_range(records)))
     outcomes.append(("history-source", _history_source()))
     outcomes.append(("model-used", _model_used()))
@@ -948,14 +949,80 @@ def _brevity_range(records) -> list[str]:
     return problems
 
 
+def _profiles_check(records) -> list[str]:
+    """The UDS profile loads by default, a broken profile gives a plain error, and
+    switching profiles and back leaves the UDS answers as they were."""
+    import json as _json
+    import subprocess
+    import tempfile
+
+    from pipeline import answer as answer_module
+    from pipeline import profiles
+
+    problems = []
+    fresh = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.path.insert(0, '.'); from pipeline import profiles, answer; "
+         "print(profiles.active()['id'], len(answer.THEMES), answer.YEAR_FIRST, answer.YEAR_LAST)"],
+        cwd=ROOT, capture_output=True, text=True, timeout=60,
+    )
+    if fresh.stdout.strip() != "uds_advantage 9 2016 2026":
+        problems.append(f"a fresh start loads {fresh.stdout.strip() or fresh.stderr.strip()[-200:]!r}, expected the UDS profile")
+    base = profiles.load(profiles.DEFAULT_ID)
+    with tempfile.TemporaryDirectory() as folder:
+        broken = {key: value for key, value in base.items() if key != "survey_question"}
+        path = Path(folder) / "broken.json"
+        path.write_text(_json.dumps(broken))
+        try:
+            profiles.load_file(path)
+            problems.append("a profile with no survey_question loaded")
+        except profiles.ProfileError as exc:
+            if "survey_question" not in str(exc) or "missing" not in str(exc):
+                problems.append(f"the missing-field error is not plain: {exc}")
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"a missing field crashed with {type(exc).__name__}: {exc}")
+        path.write_text("{not json")
+        try:
+            profiles.load_file(path)
+            problems.append("a profile that is not JSON loaded")
+        except profiles.ProfileError:
+            pass
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"bad JSON crashed with {type(exc).__name__}")
+        wrong = {**base, "question_type": "essay"}
+        path.write_text(_json.dumps(wrong))
+        try:
+            profiles.load_file(path)
+            problems.append("a profile with an unknown question_type loaded")
+        except profiles.ProfileError:
+            pass
+    question = "How do CPS and CAMD students differ?"
+    before = answer_module.answer(records, question)["headline"]
+    other = {**base, "id": "other", "years": {"first": 2022, "last": 2025}, "colleges": [], "themes": []}
+    try:
+        profiles.activate(other)
+        if answer_module.YEAR_FIRST != 2022 or answer_module.COLLEGES:
+            problems.append("activating another profile did not rebuild the tables")
+    finally:
+        profiles.activate(base)
+    if answer_module.answer(records, question)["headline"] != before:
+        problems.append("switching back to the UDS profile changed its answers")
+    return problems
+
+
 def _topic_stop_list() -> list[str]:
     from pipeline.profile import topic_stop_words
 
+    from pipeline import profiles
+
     problems = []
     defaults = topic_stop_words()
-    for word in ("give", "gives", "say", "share", "percent", "students", "northeastern", "neu", "peers", "the"):
+    for word in ("give", "gives", "say", "share", "percent", "students", "the"):
         if word not in defaults:
             problems.append(f"{word!r} is not in the default topic stop list")
+    uds = topic_stop_words(profiles.load(profiles.DEFAULT_ID))
+    for word in ("northeastern", "neu", "peers", "advantage"):
+        if word not in uds:
+            problems.append(f"{word!r} is not in the UDS profile's stop list")
     if "salary" in defaults:
         problems.append("salary is in the topic stop list")
     if "tuition" not in topic_stop_words({"topic_stop_words": ["Tuition"]}):

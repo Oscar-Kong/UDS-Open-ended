@@ -1,12 +1,13 @@
 {
   "id": "uds_advantage",
-  "name": "UDS advantage survey",
+  "name": "UDS advantage comments",
+  "description": "Northeastern graduating-student survey: do students have an advantage over peers?",
   "survey_question": "Do you feel Northeastern students have any advantages over non-Northeastern peers? Please explain.",
-  "brief_subject": "one Northeastern survey item",
-  "data_file": "UDS_Cleaned.csv",
+  "topic": "advantage",
+  "question_type": "yes_no_explain",
   "allow_sensitive_fields": false,
   "columns": {
-    "comment": [
+    "text": [
       "cleaned_text",
       "response_text",
       "response",
@@ -14,7 +15,7 @@
       "text",
       "answer"
     ],
-    "comment_name_hints": [
+    "text_hints": [
       "advantage",
       "please explain"
     ],
@@ -43,23 +44,24 @@
       "degree_desc",
       "degree"
     ],
-    "word_count": [
+    "words": [
       "word_count"
     ]
   },
   "years": {
-    "from": 2016,
-    "to": 2026
+    "first": 2016,
+    "last": 2026,
+    "example_split": 2020
   },
   "colleges": [
     {
       "name": "Khoury Coll of Comp Sciences",
-      "short": "Khoury",
       "aliases": [
         "khoury",
         "computer science",
         "ccis"
       ],
+      "short": "Khoury",
       "planner_words": [
         "khoury",
         "ccis",
@@ -69,11 +71,11 @@
     },
     {
       "name": "College of Engineering",
-      "short": "Engineering",
       "aliases": [
         "college of engineering",
         "engineering"
       ],
+      "short": "Engineering",
       "planner_words": [
         "engineering",
         "engineers",
@@ -82,12 +84,12 @@
     },
     {
       "name": "D'Amore-McKim School Business",
-      "short": "D'Amore-McKim",
       "aliases": [
         "damore",
         "mckim",
         "business school"
       ],
+      "short": "D'Amore-McKim",
       "planner_words": [
         "damore",
         "mckim",
@@ -97,12 +99,12 @@
     },
     {
       "name": "Bouve College of Hlth Sciences",
-      "short": "Bouvé",
       "aliases": [
         "bouve",
         "health sciences",
         "health science"
       ],
+      "short": "Bouvé",
       "planner_words": [
         "bouve",
         "health"
@@ -110,13 +112,13 @@
     },
     {
       "name": "Coll of Soc Sci & Humanities",
-      "short": "CSSH",
       "aliases": [
         "cssh",
         "social sciences",
         "social science",
         "humanities"
       ],
+      "short": "CSSH",
       "planner_words": [
         "cssh",
         "social",
@@ -125,12 +127,12 @@
     },
     {
       "name": "Coll of Arts, Media & Design",
-      "short": "CAMD",
       "aliases": [
         "camd",
         "arts media",
         "media and design"
       ],
+      "short": "CAMD",
       "planner_words": [
         "camd",
         "arts",
@@ -140,11 +142,11 @@
     },
     {
       "name": "Coll of Professional Studies",
-      "short": "CPS",
       "aliases": [
         "professional studies",
         "cps"
       ],
+      "short": "CPS",
       "planner_words": [
         "cps",
         "professional"
@@ -152,10 +154,10 @@
     },
     {
       "name": "College of Science",
-      "short": "Science",
       "aliases": [
         "college of science"
       ],
+      "short": "Science",
       "planner_words": [
         "science",
         "cos"
@@ -163,11 +165,11 @@
     },
     {
       "name": "School of Law",
-      "short": "Law",
       "aliases": [
         "school of law",
         "law school"
       ],
+      "short": "Law",
       "planner_words": [
         "law"
       ]
@@ -175,57 +177,59 @@
   ],
   "campuses": [
     {
-      "name": "Boston",
+      "label": "Boston",
       "alias": "boston"
     },
     {
-      "name": "Seattle, WA",
+      "label": "Seattle, WA",
       "alias": "seattle"
     },
     {
-      "name": "Toronto, Canada",
+      "label": "Toronto, Canada",
       "alias": "toronto"
     },
     {
-      "name": "Vancouver, Canada",
+      "label": "Vancouver, Canada",
       "alias": "vancouver"
     },
     {
-      "name": "Silicon Valley, CA",
+      "label": "Silicon Valley, CA",
       "alias": "silicon valley"
     },
     {
-      "name": "Charlotte, NC",
+      "label": "Charlotte, NC",
       "alias": "charlotte"
     },
     {
-      "name": "Portland, Maine",
+      "label": "Portland, Maine",
       "alias": "portland"
     },
     {
-      "name": "Oakland, CA",
+      "label": "Oakland, CA",
       "alias": "oakland"
     }
   ],
-  "levels": [
-    {
-      "id": "undergraduate",
-      "label": "Undergraduates",
-      "noun": "undergraduates",
-      "planner_words": [
+  "campus_caveat": {
+    "text": "Campus is unreliable before 2023.",
+    "before": 2023
+  },
+  "levels": {
+    "names": [
+      "undergraduate",
+      "graduate",
+      "law"
+    ],
+    "law_level": true,
+    "planner_words": {
+      "undergraduate": [
         "undergraduate",
         "undergraduates",
         "undergrad",
         "undergrads",
         "bachelor",
         "bachelors"
-      ]
-    },
-    {
-      "id": "graduate",
-      "label": "Graduates",
-      "noun": "graduate students",
-      "planner_words": [
+      ],
+      "graduate": [
         "graduate",
         "graduates",
         "grad",
@@ -234,23 +238,12 @@
         "master",
         "phd",
         "doctoral"
-      ]
-    },
-    {
-      "id": "law",
-      "label": "Law",
-      "noun": "law students",
-      "planner_words": [
+      ],
+      "law": [
         "law",
         "jd"
       ]
     }
-  ],
-  "law": {
-    "enabled": true,
-    "level": "law",
-    "college": "School of Law",
-    "note": "Law is a level for 'law students' or 'law school', or when law is compared with another level. The bare word law is not the law slice."
   },
   "themes": [
     {
@@ -262,8 +255,8 @@
         "\\binternships?\\b"
       ],
       "phrase": "name co-op and internships",
-      "review": "Split co-op comments into three piles before anyone acts on them: co-op as the advantage, co-op missed or shortened, and co-op that was fine but not the main reason.",
-      "planner_help": "co-op, internships"
+      "planner_help": "co-op, internships",
+      "review": "Split co-op comments into three piles before anyone acts on them: co-op as the advantage, co-op missed or shortened, and co-op that was fine but not the main reason."
     },
     {
       "id": "experience",
@@ -275,8 +268,8 @@
         "\\bindustry\\b"
       ],
       "phrase": "name work or industry experience",
-      "review": "Work experience and co-op are easy to double-count. Treat experience-only comments separately when co-op is not named.",
-      "planner_help": "work or industry experience, real-world, hands-on"
+      "planner_help": "work or industry experience, real-world, hands-on",
+      "review": "Work experience and co-op are easy to double-count. Treat experience-only comments separately when co-op is not named."
     },
     {
       "id": "network",
@@ -288,8 +281,8 @@
         "\\bconnections?\\b"
       ],
       "phrase": "name the network and alumni",
-      "review": "Ask whether network means alumni, classmates, or employers. In these comments the word is doing more than one job.",
-      "planner_help": "network, alumni, connections"
+      "planner_help": "network, alumni, connections",
+      "review": "Ask whether network means alumni, classmates, or employers. In these comments the word is doing more than one job."
     },
     {
       "id": "reputation",
@@ -302,8 +295,8 @@
         "\\bopens doors\\b"
       ],
       "phrase": "name the Northeastern name and reputation",
-      "review": "Check whether the Northeastern name is the advantage students name when they are not talking about co-op, and in which colleges.",
-      "planner_help": "name, brand, reputation, prestige"
+      "planner_help": "name, brand, reputation, prestige",
+      "review": "Check whether the Northeastern name is the advantage students name when they are not talking about co-op, and in which colleges."
     },
     {
       "id": "career",
@@ -316,7 +309,6 @@
         "\\bjob offers?\\b"
       ],
       "phrase": "name hiring and the resume",
-      "review": "",
       "planner_help": "hiring, resume, recruiting, career services, job offers"
     },
     {
@@ -329,7 +321,6 @@
         "\\bin boston\\b"
       ],
       "phrase": "name the location or other campuses",
-      "review": "",
       "planner_help": "global campuses, international, location, Boston"
     },
     {
@@ -346,8 +337,8 @@
         "\\bno better\\b"
       ],
       "phrase": "say there is no real difference",
-      "review": "Read the comments that say there is no real difference on their own. They are a finding, not leftovers around the co-op story.",
-      "planner_help": "no real advantage, no difference, not unique"
+      "planner_help": "no real advantage, no difference, not unique",
+      "review": "Read the comments that say there is no real difference on their own. They are a finding, not leftovers around the co-op story."
     },
     {
       "id": "cost",
@@ -360,8 +351,8 @@
         "\\bstress\\w*\\b"
       ],
       "phrase": "raise cost, time, or stress",
-      "review": "Where cost or stress shows up, keep it attached to the advantage it qualifies. It is not a separate survey item.",
-      "planner_help": "tuition, cost, debt, stress, burnout"
+      "planner_help": "tuition, cost, debt, stress, burnout",
+      "review": "Where cost or stress shows up, keep it attached to the advantage it qualifies. It is not a separate survey item."
     },
     {
       "id": "faculty",
@@ -373,65 +364,10 @@
         "\\bcurriculum\\b"
       ],
       "phrase": "name faculty and courses",
-      "review": "",
       "planner_help": "professors, faculty, courses, curriculum"
     }
   ],
-  "theme_words": [
-    "alumni",
-    "better",
-    "brand",
-    "burnout",
-    "campus",
-    "campuses",
-    "career",
-    "connection",
-    "connections",
-    "coop",
-    "coops",
-    "coursework",
-    "curriculum",
-    "debt",
-    "difference",
-    "doors",
-    "employer",
-    "employers",
-    "expensive",
-    "experience",
-    "faculty",
-    "global",
-    "hands",
-    "industry",
-    "intern",
-    "international",
-    "interns",
-    "internship",
-    "internships",
-    "location",
-    "matter",
-    "network",
-    "networking",
-    "networks",
-    "offers",
-    "prestigious",
-    "professor",
-    "professors",
-    "recognition",
-    "recruiter",
-    "recruiters",
-    "recruiting",
-    "reputation",
-    "resume",
-    "salary",
-    "services",
-    "special",
-    "stress",
-    "stressful",
-    "tuition",
-    "unique",
-    "world"
-  ],
-  "meta_words": [
+  "question_words": [
     "about",
     "across",
     "actually",
@@ -549,24 +485,16 @@
     "yes",
     "your"
   ],
-  "topic_stop_words": [],
-  "method": "Hard filter, then counts and keyword cues. No generative model is called. Headcounts include every respondent. Quotations are explanatory comments only, and repeated wording is quoted once.",
-  "cant": "I can't answer this from these comments because",
-  "refusals": {
-    "outside_years": "The file covers 2016 to 2026. No comment comes from the year named in the question.",
-    "needs_year": "A change needs a year to split on, such as after 2020.",
-    "needs_two_groups": "A comparison needs two named groups: two colleges, two levels, two campuses, or two years.",
-    "no_field": "The file records college, level, campus, and graduation year. It has no field for that group of students, so the comments cannot be split that way.",
-    "off_topic": "The survey item asks whether Northeastern students have an advantage over peers. This question is about something the comments do not cover."
-  },
-  "refusal_lines": {
-    "outside_years": "{cant} the survey covers 2016 to 2026, and the question names a year outside that range.",
-    "needs_year": "{cant} a question about change needs a year to compare, such as after 2020.",
-    "needs_two_groups": "{cant} a comparison needs two named groups, such as two colleges, two levels, two campuses, or two years.",
-    "no_field": "{cant} the survey does not record that group of students.",
-    "off_topic": "{cant} the question is about something the comments do not cover."
-  },
-  "measures": [
+  "stop_words": [
+    "northeastern",
+    "neu",
+    "advantage",
+    "advantages",
+    "advantaged",
+    "peers",
+    "peer"
+  ],
+  "unmeasured": [
     {
       "name": "salary",
       "pattern": "\\b(?:salary|salaries|pay|paid|wages?|income|earn|earns|earnings|compensation)\\b"
@@ -584,15 +512,19 @@
       "pattern": "\\b(?:hired|hiring|employed|employment|placement|placements|job offers?|get jobs?|got jobs?)\\b"
     }
   ],
-  "campus_caveat": {
-    "text": "Campus is unreliable before 2023.",
-    "before_year": 2023
+  "refusals": {
+    "outside_years": "The file covers {first} to {last}. No comment comes from the year named in the question.",
+    "needs_year": "A change needs a year to split on, such as after {example_split}.",
+    "needs_two_groups": "A comparison needs two named groups: two colleges, two levels, two campuses, or two years.",
+    "no_field": "The file records college, level, campus, and graduation year. It has no field for that group of students, so the comments cannot be split that way.",
+    "off_topic": "The survey item asks whether Northeastern students have an advantage over peers. This question is about something the comments do not cover."
   },
-  "planner": {
-    "row_description": "Each row is one graduate's comment, with college, level, campus, and graduation year ({year_from} to {year_to}).",
-    "item_words": "Words like advantage, edge, perks, upper hand, benefit are the survey item itself, not a theme.",
-    "off_topic": "not about Northeastern students' advantages or experience at all",
-    "no_field_examples": "such as international, first-generation, transfer, athletes, women, or a race"
+  "refusal_lines": {
+    "outside_years": "{cant} the survey covers {first} to {last}, and the question names a year outside that range.",
+    "needs_year": "{cant} a question about change needs a year to compare, such as after {example_split}.",
+    "needs_two_groups": "{cant} a comparison needs two named groups, such as two colleges, two levels, two campuses, or two years.",
+    "no_field": "{cant} the survey does not record that group of students.",
+    "off_topic": "{cant} the question is about something the comments do not cover."
   },
   "followups": [
     "What advantages do students actually describe?",
@@ -643,5 +575,6 @@
         "What do students in 2015 say?"
       ]
     }
-  ]
+  ],
+  "placeholder": "Ask about the advantage comments"
 }

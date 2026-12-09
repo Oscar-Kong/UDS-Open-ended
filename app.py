@@ -22,9 +22,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from pipeline import embeddings
+from pipeline import embeddings, profiles
 from pipeline.chat import chat_title, reply
-from pipeline.corpus import DATA_PATH, QUESTION, load, load_reader
+from pipeline.corpus import DATA_PATH, load, load_reader, survey_question
 from pipeline.datasets import UPLOAD_ID, Datasets
 from pipeline.datasets import public as public_dataset
 from pipeline.evaluate import FILTERED, REFERENCE, EvalStore, run_sample, scenario_by_id, scenarios
@@ -525,12 +525,26 @@ def status(name: str, records) -> dict:
             break
     return {
         "name": name,
-        "question": QUESTION,
+        "question": survey_question(),
         "n": len(records),
         "buckets": {bucket: counts[bucket] for bucket in BUCKET_LABELS},
         "bucket_labels": BUCKET_LABELS,
         "preview": preview,
         "model": public_settings(),
+        "profile": public_profile(),
+    }
+
+
+def public_profile() -> dict:
+    """What the page shows from the active profile: names, samples, placeholder."""
+    profile = profiles.active()
+    return {
+        "id": profile["id"],
+        "name": profile["name"],
+        "question_type": profile["question_type"],
+        "survey_question": profile["survey_question"],
+        "placeholder": profile.get("placeholder") or "Ask about the comments",
+        "sample_questions": profile.get("sample_questions") or [],
     }
 
 

@@ -11,64 +11,19 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from pipeline.corpus import QUESTION, Record
-from pipeline import embeddings, retrieve
+from pipeline.corpus import Record, survey_question
+from pipeline import embeddings, profiles, retrieve
 from pipeline.profile import topic_stop_words
 from pipeline.hard_filter import FUNCTION, normalize
+
+# Everything specific to the survey comes from the active dataset profile
+# (profiles/<id>.json). _apply_profile rebuilds these tables when it changes.
+PROFILE = profiles.active()
 
 # Patterns run on normalized text. Short theme words are whole tokens so
 # "intern" does not match "internal".
 THEMES: list[tuple[str, str, list[str]]] = [
-    ("coop", "Co-op and internships", [r"\bcoops?\b", r"\binterns?\b", r"\binternships?\b"]),
-    (
-        "experience",
-        "Work or industry experience",
-        [r"\bwork experience\b", r"\breal world\b", r"\bhands on\b", r"\bindustry\b"],
-    ),
-    (
-        "network",
-        "Network and alumni",
-        [r"\bnetworks?\b", r"\bnetworking\b", r"\balumni\b", r"\bconnections?\b"],
-    ),
-    (
-        "reputation",
-        "Name and reputation",
-        [r"\breputation\b", r"\bprestigious\b", r"\bbrand\b", r"\bname recognition\b", r"\bopens doors\b"],
-    ),
-    (
-        "career",
-        "Hiring and the resume",
-        [r"\bresume\b", r"\brecruit\w*\b", r"\bcareer services\b", r"\bcareer fair\b", r"\bjob offers?\b"],
-    ),
-    (
-        "place",
-        "Place and other campuses",
-        [r"\bglobal campuses?\b", r"\binternational\b", r"\blocation\b", r"\bin boston\b"],
-    ),
-    (
-        "parity",
-        "No real difference",
-        [
-        r"\bno (real )?advantages?\b",
-        r"\bno difference\b",
-        r"\bnot unique\b",
-        r"\bdoesnt matter\b",
-        r"\bdont care\b",
-        r"\bthe same as\b",
-        r"\bnothing special\b",
-        r"\bno better\b",
-        ],
-    ),
-    (
-        "cost",
-        "Cost, time, or stress",
-        [r"\btuition\b", r"\bexpensive\b", r"\bdebt\b", r"\bburnout\b", r"\bstress\w*\b"],
-    ),
-    (
-        "faculty",
-        "Faculty and courses",
-        [r"\bprofessors?\b", r"\bfaculty\b", r"\bcoursework\b", r"\bcurriculum\b"],
-    ),
+    (theme["id"], theme["label"], list(theme["patterns"])) for theme in PROFILE["themes"]
 ]
 
 COMPILED = [
@@ -76,169 +31,21 @@ COMPILED = [
     for theme_id, label, patterns in THEMES
 ]
 
-REVIEW = {
-    "coop": (
-        "Split co-op comments into three piles before anyone acts on them: "
-        "co-op as the advantage, co-op missed or shortened, and co-op that was fine but not the main reason."
-    ),
-    "reputation": (
-        "Check whether the Northeastern name is the advantage students name when they are not talking about co-op, and in which colleges."
-    ),
-    "parity": (
-        "Read the comments that say there is no real difference on their own. They are a finding, not leftovers around the co-op story."
-    ),
-    "network": (
-        "Ask whether network means alumni, classmates, or employers. In these comments the word is doing more than one job."
-    ),
-    "cost": (
-        "Where cost or stress shows up, keep it attached to the advantage it qualifies. It is not a separate survey item."
-    ),
-    "experience": (
-        "Work experience and co-op are easy to double-count. Treat experience-only comments separately when co-op is not named."
-    ),
-}
+REVIEW = {theme["id"]: theme["review"] for theme in PROFILE["themes"] if theme.get("review")}
 
-COLLEGES = [
-    ("Khoury Coll of Comp Sciences", ["khoury", "computer science", "ccis"]),
-    ("College of Engineering", ["college of engineering", "engineering"]),
-    ("D'Amore-McKim School Business", ["damore", "mckim", "business school"]),
-    ("Bouve College of Hlth Sciences", ["bouve", "health sciences", "health science"]),
-    ("Coll of Soc Sci & Humanities", ["cssh", "social sciences", "social science", "humanities"]),
-    ("Coll of Arts, Media & Design", ["camd", "arts media", "media and design"]),
-    ("Coll of Professional Studies", ["professional studies", "cps"]),
-    ("College of Science", ["college of science"]),
-    ("School of Law", ["school of law", "law school"]),
-]
+COLLEGES = [(college["name"], list(college["aliases"])) for college in PROFILE["colleges"]]
 
-CAMPUSES = [
-    ("Boston", "boston"),
-    ("Seattle, WA", "seattle"),
-    ("Toronto, Canada", "toronto"),
-    ("Vancouver, Canada", "vancouver"),
-    ("Silicon Valley, CA", "silicon valley"),
-    ("Charlotte, NC", "charlotte"),
-    ("Portland, Maine", "portland"),
-    ("Oakland, CA", "oakland"),
-]
+CAMPUSES = [(campus["label"], campus["alias"]) for campus in PROFILE["campuses"]]
 
-META_WORDS = {
-    "advantage",
-    "advantages",
-    "student",
-    "students",
-    "northeastern",
-    "neu",
-    "peer",
-    "peers",
-    "feel",
-    "feeling",
-    "why",
-    "reason",
-    "reasons",
-    "comment",
-    "comments",
-    "say",
-    "says",
-    "said",
-    "think",
-    "difference",
-    "differences",
-    "compare",
-    "comparison",
-    "college",
-    "colleges",
-    "year",
-    "years",
-    "graduate",
-    "graduates",
-    "undergraduate",
-    "undergrad",
-    "undergrads",
-    "explain",
-    "explanation",
-    "explanations",
-    "theme",
-    "themes",
-    "main",
-    "most",
-    "many",
-    "people",
-    "response",
-    "responses",
-    "versus",
-    "differ",
-    "different",
-    "group",
-    "groups",
-    "across",
-    "what",
-    "how",
-    "when",
-    "where",
-    "which",
-    "who",
-    "did",
-    "does",
-    "about",
-    "over",
-    "their",
-    "there",
-    "these",
-    "those",
-    "this",
-    "that",
-    "from",
-    "with",
-    "have",
-    "has",
-    "into",
-    "between",
-    "than",
-    "your",
-    "they",
-    "them",
-    "any",
-    "some",
-    "more",
-    "other",
-    "others",
-    "non",
-    "after",
-    "before",
-    "since",
-    "through",
-    "until",
-    "during",
-    "really",
-    "actually",
-    "describe",
-    "described",
-    "mention",
-    "mentioned",
-    "show",
-    "tell",
-    "give",
-    "percent",
-    "percentage",
-    "share",
-    "often",
-    "yes",
-    "no",
-    "whats",
-    "cite",
-    "cites",
-    "cited",
-    "citing",
-    "benefit",
-    "benefits",
-    "benifit",
-    "benifite",
-    "benifits",
-    "present",
-    "presented",
-    "presenting",
-    "education",
-}
+_SHORT = {college["name"]: college.get("short") or college["name"] for college in PROFILE["colleges"]}
+
+YEAR_FIRST = PROFILE["years"]["first"]
+YEAR_LAST = PROFILE["years"]["last"]
+# One capture group matching any year the profile covers.
+_YEAR = "(" + "|".join(str(year) for year in range(YEAR_FIRST, YEAR_LAST + 1)) + ")"
+LAW_LEVEL = bool(PROFILE["levels"].get("law_level"))
+
+META_WORDS = set(PROFILE.get("question_words") or [])
 
 METHOD = (
     "Hard filter, then counts and keyword cues. No generative model is called. "
@@ -246,30 +53,12 @@ METHOD = (
     "and repeated wording is quoted once."
 )
 
-REFUSALS = {
-    "outside_years": "The file covers 2016 to 2026. No comment comes from the year named in the question.",
-    "needs_year": "A change needs a year to split on, such as after 2020.",
-    "needs_two_groups": "A comparison needs two named groups: two colleges, two levels, two campuses, or two years.",
-    "no_field": (
-        "The file records college, level, campus, and graduation year. "
-        "It has no field for that group of students, so the comments cannot be split that way."
-    ),
-    "off_topic": (
-        "The survey item asks whether Northeastern students have an advantage over peers. "
-        "This question is about something the comments do not cover."
-    ),
-}
+REFUSALS = {key: profiles.render(text, PROFILE) for key, text in PROFILE["refusals"].items()}
 
 # The first sentence of every answer the comments cannot give. Plain words:
 # what is missing, not how the filter works.
 CANT = "I can't answer this from these comments because"
-REFUSAL_LINES = {
-    "outside_years": f"{CANT} the survey covers 2016 to 2026, and the question names a year outside that range.",
-    "needs_year": f"{CANT} a question about change needs a year to compare, such as after 2020.",
-    "needs_two_groups": f"{CANT} a comparison needs two named groups, such as two colleges, two levels, two campuses, or two years.",
-    "no_field": f"{CANT} the survey does not record that group of students.",
-    "off_topic": f"{CANT} the question is about something the comments do not cover.",
-}
+REFUSAL_LINES = {key: profiles.render(text, PROFILE, cant=CANT) for key, text in PROFILE["refusal_lines"].items()}
 
 # Quantities the survey never measured. A question that asks for one is
 # refused in its first sentence, even when some comments mention the word.
@@ -277,12 +66,7 @@ _QUANTITY = re.compile(
     r"\b(?:average|averages|mean|median|typical|how much|amount|amounts|rate|rates|"
     r"percent|percentage|proportion|what share|how many)\b"
 )
-_MEASURES = [
-    ("salary", r"\b(?:salary|salaries|pay|paid|wages?|income|earn|earns|earnings|compensation)\b"),
-    ("GPA or grade", r"\b(?:gpa|gpas|grades?)\b"),
-    ("score", r"\b(?:scores?)\b"),
-    ("hiring or job placement", r"\b(?:hired|hiring|employed|employment|placement|placements|job offers?|get jobs?|got jobs?)\b"),
-]
+_MEASURES = [(item["name"], item["pattern"]) for item in PROFILE.get("unmeasured") or []]
 _ALWAYS_UNMEASURED = re.compile(r"\b(?:gpa|gpas|scores?)\b")
 
 
@@ -310,16 +94,7 @@ def unmeasured(normalized: str) -> dict | None:
     return None
 
 
-FOLLOWUPS = [
-    "What advantages do students actually describe?",
-    "How many say yes, no, or that they are unsure?",
-    "How do CPS and CAMD students differ?",
-    "What do undergraduate and graduate students say differently?",
-    "What changed in the reasons after 2020?",
-    "Where do students say there is no real advantage?",
-    "What do students say about the Northeastern name and reputation?",
-    "What do 2024 and 2025 graduates say about co-op?",
-]
+FOLLOWUPS = list(PROFILE.get("followups") or [])
 
 
 def answer(
@@ -373,7 +148,7 @@ def answer(
         if plan is not None:
             payload["plan"] = {"source": "llm", **plan}
         payload["method"] = METHOD
-        payload["survey_question"] = QUESTION
+        payload["survey_question"] = survey_question()
         payload["followups"] = [item for item in FOLLOWUPS if item.lower() != text.lower()][:3]
         payload["summary"] = fallback_summary(payload)
         return payload
@@ -505,7 +280,7 @@ def answer(
         payload["plan"] = {"source": "llm", **plan}
     payload["scope"] = _scope(spec, groups)
     payload["method"] = METHOD
-    payload["survey_question"] = QUESTION
+    payload["survey_question"] = survey_question()
     payload["followups"] = [item for item in FOLLOWUPS if item.lower() != text.lower()][:3]
     payload["summary"] = fallback_summary(payload)
     return payload
@@ -676,7 +451,7 @@ _REQUEST_WORDS = {
 
 def _topic_terms(leftover: list[str]) -> list[str]:
     """Mention topics: leftover words that are not question wording or stop words."""
-    stop = topic_stop_words()
+    stop = topic_stop_words(PROFILE)
     terms = []
     for token in leftover:
         if token in _REQUEST_WORDS or token in stop or len(token) < 3 or token in terms:
@@ -726,7 +501,7 @@ def _mention_headline(mentions: dict, payload: dict) -> str:
 def _outside_years(question: str) -> bool:
     """Years are read from the original question. Normalize collapses 1999 to 19."""
     years = [int(year) for year in re.findall(r"\b(?:19|20)\d{2}\b", question or "")]
-    return any(year < 2016 or year > 2026 for year in years)
+    return any(year < YEAR_FIRST or year > YEAR_LAST for year in years)
 
 
 _CUE_WORDS = {
@@ -760,8 +535,8 @@ def _levels(normalized: str) -> list[str]:
     under = re.search(r"\bundergraduates?\b|\bundergrads?\b", normalized)
     grad = re.search(r"\bgraduates?\b|\bgrad students?\b|\bgrads?\b", normalized)
     comparing = re.search(r"\b(?:differ\w*|compare\w*|comparison|versus|vs)\b", normalized) is not None
-    law = re.search(r"\blaw students?\b|\blaw school\b|\bschool of law\b", normalized)
-    if law is None and comparing and (under or grad):
+    law = re.search(r"\blaw students?\b|\blaw school\b|\bschool of law\b", normalized) if LAW_LEVEL else None
+    if LAW_LEVEL and law is None and comparing and (under or grad):
         law = re.search(r"\blaw\b", normalized)
     law_graduates = re.search(r"\blaw(?:\s+school)?\s+graduates?\b", normalized) is not None
     if law:
@@ -784,9 +559,9 @@ def _year_span(year_from: int | None, year_to: int | None) -> str:
     if year_from and year_to:
         return f"{year_from}–{year_to}"
     if year_from:
-        return f"{year_from}–2026"
+        return f"{year_from}–{YEAR_LAST}"
     if year_to:
-        return f"2016–{year_to}"
+        return f"{YEAR_FIRST}–{year_to}"
     return ""
 
 
@@ -899,7 +674,7 @@ _BREAKDOWN_FILLERS = {
 }
 BREAKDOWN_MIN_COMMENTS = 20
 BREAKDOWN_MAX_ROWS = 10
-CAMPUS_CAVEAT = "Campus is unreliable before 2023."
+CAMPUS_CAVEAT = (PROFILE.get("campus_caveat") or {}).get("text") or ""
 
 
 def _typo_targets() -> set[str]:
@@ -1062,31 +837,31 @@ def _parse(question: str, counts: dict[str, int] | None = None) -> dict:
 
 
 def _named_years(normalized: str) -> list[int]:
-    return [int(year) for year in re.findall(r"\b(20(?:1[6-9]|2[0-6]))\b", normalized)]
+    return [int(year) for year in re.findall(rf"\b{_YEAR}\b", normalized)]
 
 
 def _years(normalized: str) -> tuple[int | None, int | None]:
     # "from 2018 to 2020" and "between 2018 and 2020" are closed ranges.
     closed = re.search(
-        r"\b(?:from|between)\s+(20(?:1[6-9]|2[0-6]))\s+(?:to|and|through|until)\s+(20(?:1[6-9]|2[0-6]))\b",
+        rf"\b(?:from|between)\s+{_YEAR}\s+(?:to|and|through|until)\s+{_YEAR}\b",
         normalized,
     )
     if closed:
         first, last = sorted((int(closed.group(1)), int(closed.group(2))))
         return first, last
-    after = re.search(r"\bafter\s+(20(?:1[6-9]|2[0-6]))\b", normalized)
+    after = re.search(rf"\bafter\s+{_YEAR}\b", normalized)
     if after:
         return int(after.group(1)) + 1, None
-    since = re.search(r"\b(?:since|from)\s+(20(?:1[6-9]|2[0-6]))\b", normalized)
+    since = re.search(rf"\b(?:since|from)\s+{_YEAR}\b", normalized)
     if since:
         return int(since.group(1)), None
-    before = re.search(r"\bbefore\s+(20(?:1[6-9]|2[0-6]))\b", normalized)
+    before = re.search(rf"\bbefore\s+{_YEAR}\b", normalized)
     if before:
         return None, int(before.group(1)) - 1
-    until = re.search(r"\b(?:until|through)\s+(20(?:1[6-9]|2[0-6]))\b", normalized)
+    until = re.search(rf"\b(?:until|through)\s+{_YEAR}\b", normalized)
     if until:
         return None, int(until.group(1))
-    found = [int(year) for year in re.findall(r"\b(20(?:1[6-9]|2[0-6]))\b", normalized)]
+    found = [int(year) for year in re.findall(rf"\b{_YEAR}\b", normalized)]
     if len(found) >= 2:
         return min(found), max(found)
     if len(found) == 1:
@@ -1167,9 +942,9 @@ def _group_rows(spec: dict, year_pair: list[int], period: bool) -> list[dict]:
         college = colleges[0] if colleges else ""
         level = levels[0] if levels else ""
         end = spec["year_to"]
-        earlier = _span_label(college, level, spec["campus"], f"2016–{start - 1}")
-        if end is None or end == 2026:
-            later_span = f"{start}–2026"
+        earlier = _span_label(college, level, spec["campus"], f"{YEAR_FIRST}–{start - 1}")
+        if end is None or end == YEAR_LAST:
+            later_span = f"{start}–{YEAR_LAST}"
         elif end == start:
             later_span = str(start)
         else:
@@ -1346,17 +1121,7 @@ def _yes_gap(left: dict, right: dict) -> str:
 
 
 # How a reason reads after "N comments that give a reason ...".
-THEME_PHRASES = {
-    "coop": "name co-op and internships",
-    "experience": "name work or industry experience",
-    "network": "name the network and alumni",
-    "reputation": "name the Northeastern name and reputation",
-    "career": "name hiring and the resume",
-    "place": "name the location or other campuses",
-    "parity": "say there is no real difference",
-    "cost": "raise cost, time, or stress",
-    "faculty": "name faculty and courses",
-}
+THEME_PHRASES = {theme["id"]: theme["phrase"] for theme in PROFILE["themes"] if theme.get("phrase")}
 
 
 # The reasons a comment's text names, worked out once per text. Counts are the
@@ -1709,7 +1474,7 @@ def _compose(question: str, mode: str, slices: list[dict], focus, residual: list
             "support": "insufficient",
             "headline": f"{CANT} the comments do not cover it.",
             "paragraphs": [
-                f"The survey item is: {QUESTION}",
+                f"The survey item is: {survey_question()}",
                 "The hard filter can count positions, short labels, and a fixed set of reason cues. "
                 "It should not stretch those into a topic the wording does not carry. "
                 "A later model is held to the same line: if the quotes are not there, the answer is that the evidence is insufficient.",
@@ -2060,28 +1825,49 @@ def _scope(spec: dict, groups: list[dict]) -> str:
     elif start and end:
         bits.append(f"{start}–{end}")
     elif start:
-        bits.append(f"{start}–2026")
+        bits.append(f"{start}–{YEAR_LAST}")
     elif end:
-        bits.append(f"2016–{end}")
-    return " · ".join(bits) if bits else "All respondents · 2016–2026"
+        bits.append(f"{YEAR_FIRST}–{end}")
+    return " · ".join(bits) if bits else f"All respondents · {YEAR_FIRST}–{YEAR_LAST}"
 
 
 def _short(college: str) -> str:
-    short = {
-        "College of Engineering": "Engineering",
-        "Khoury Coll of Comp Sciences": "Khoury",
-        "D'Amore-McKim School Business": "D'Amore-McKim",
-        "Bouve College of Hlth Sciences": "Bouvé",
-        "Coll of Soc Sci & Humanities": "CSSH",
-        "Coll of Arts, Media & Design": "CAMD",
-        "Coll of Professional Studies": "CPS",
-        "College of Science": "Science",
-        "School of Law": "Law",
-    }
-    return short.get(college, college)
+    return _SHORT.get(college, college)
 
 
 def _pct(part: int, whole: int) -> int:
     if not whole:
         return 0
     return round(100 * part / whole)
+
+
+def _apply_profile(profile: dict) -> None:
+    """Rebuild every survey-specific table from a newly activated profile."""
+    global PROFILE, THEMES, COMPILED, REVIEW, COLLEGES, CAMPUSES, _SHORT, YEAR_FIRST, YEAR_LAST, _YEAR
+    global LAW_LEVEL, META_WORDS, REFUSALS, REFUSAL_LINES, _MEASURES, FOLLOWUPS, CAMPUS_CAVEAT
+    global THEME_PHRASES, TYPO_TARGETS, _CAMPUS_NAMES
+    PROFILE = profile
+    THEMES = [(theme["id"], theme["label"], list(theme["patterns"])) for theme in profile["themes"]]
+    COMPILED = [(theme_id, label, [re.compile(pattern) for pattern in patterns]) for theme_id, label, patterns in THEMES]
+    REVIEW = {theme["id"]: theme["review"] for theme in profile["themes"] if theme.get("review")}
+    COLLEGES = [(college["name"], list(college["aliases"])) for college in profile["colleges"]]
+    CAMPUSES = [(campus["label"], campus["alias"]) for campus in profile["campuses"]]
+    _SHORT = {college["name"]: college.get("short") or college["name"] for college in profile["colleges"]}
+    YEAR_FIRST = profile["years"]["first"]
+    YEAR_LAST = profile["years"]["last"]
+    _YEAR = "(" + "|".join(str(year) for year in range(YEAR_FIRST, YEAR_LAST + 1)) + ")"
+    LAW_LEVEL = bool(profile["levels"].get("law_level"))
+    META_WORDS = set(profile.get("question_words") or [])
+    REFUSALS = {key: profiles.render(text, profile) for key, text in profile["refusals"].items()}
+    REFUSAL_LINES = {key: profiles.render(text, profile, cant=CANT) for key, text in profile["refusal_lines"].items()}
+    _MEASURES = [(item["name"], item["pattern"]) for item in profile.get("unmeasured") or []]
+    FOLLOWUPS = list(profile.get("followups") or [])
+    CAMPUS_CAVEAT = (profile.get("campus_caveat") or {}).get("text") or ""
+    THEME_PHRASES = {theme["id"]: theme["phrase"] for theme in profile["themes"] if theme.get("phrase")}
+    TYPO_TARGETS = _typo_targets()
+    _CAMPUS_NAMES = {label.split(",")[0] for label, _ in CAMPUSES}
+    _THEME_HITS.clear()
+    _VOCABULARY.clear()
+
+
+profiles.on_change(_apply_profile)
