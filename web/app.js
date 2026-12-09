@@ -76,10 +76,15 @@ message.addEventListener("keydown", (event) => {
   }
 });
 
-message.addEventListener("input", () => {
+// One line by default, growing to about four lines as the question gets longer.
+function fitMessage() {
   message.style.height = "auto";
-  message.style.height = Math.min(message.scrollHeight, 164) + "px";
-});
+  const line = parseFloat(getComputedStyle(message).lineHeight) || 24;
+  const style = getComputedStyle(message);
+  const pad = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+  message.style.height = Math.min(message.scrollHeight, Math.round(line * 4 + pad)) + "px";
+}
+message.addEventListener("input", fitMessage);
 
 chatModel.addEventListener("change", () => {
   applyHint();
@@ -254,14 +259,30 @@ function addPending() {
   return turn;
 }
 
+// What the main chart already shows is left out of the rail (UI-8 item 7).
+function railAgents(dashboard) {
+  const kind = dashboard && CHART_KINDS.has(dashboard.kind) ? dashboard.kind : null;
+  if (kind === "groupbars" || kind === "line") return new Set(["Scope"]);
+  const agents = new Set(["Scope", "Stance", "Reasons"]);
+  if (kind === "donut" || kind === "donuts") agents.delete("Stance");
+  if (kind === "bars" || kind === "table") agents.delete("Reasons");
+  return agents;
+}
+
 function addTurn(role, text, quotes, accuracy, findings, dashboard, modelName, source, options) {
   const turn = el("div", `turn ${role}`);
-  const counts = (findings || []).filter((block) => block.agent === "Scope" || block.agent === "Stance" || block.agent === "Reasons");
+  const agents = railAgents(dashboard);
+  const breakdown = dashboard && (dashboard.kind === "groupbars" || dashboard.kind === "line");
+  let railBlocks = (findings || []).filter((block) => agents.has(block.agent));
+  // A breakdown keeps only the overall Scope.
+  if (breakdown) railBlocks = railBlocks.slice(0, 1);
+  const counts = railBlocks;
   const host = counts.length ? el("div", "reply") : turn;
   const status = role === "assistant" && accuracy && accuracy.checks ? statusLine(accuracy, modelName, source, options && options.dataset) : null;
   if (counts.length) {
     turn.classList.add("has-facts");
-    const side = factsPanel(findings);
+    if (counts.every((block) => block.agent === "Scope")) turn.classList.add("is-slim");
+    const side = factsPanel(counts);
     if (status) side.append(status);
     turn.append(side);
   }
@@ -372,6 +393,7 @@ function factsShell(wait) {
 function factsPanel(findings) {
   const side = el("aside", "facts");
   side.setAttribute("aria-label", "Scope, stance, and reasons");
+  side.append(detailsToggle());
   const groups = new Map();
   (findings || []).forEach((block) => {
     if (block.agent !== "Scope" && block.agent !== "Stance" && block.agent !== "Reasons") return;
@@ -380,7 +402,11 @@ function factsPanel(findings) {
     groups.get(key).push(block);
   });
   groups.forEach((blocks, label) => {
-    if (label && label !== "All respondents" && label !== "All slices") side.append(el("p", "fact-slice", label));
+    if (label && label !== "All respondents" && label !== "All slices") {
+      const title = el("p", "fact-slice", label);
+      title.title = label;
+      side.append(title);
+    }
     blocks.forEach((block) => {
       const section = el("section", "fact");
       section.append(el("h3", "", block.agent));
@@ -397,6 +423,46 @@ function factsPanel(findings) {
   });
   return side;
 }
+
+const DETAILS_KEY = "uds-details";
+
+function detailsHidden() {
+  return document.getElementById("chat").classList.contains("details-hidden");
+}
+
+function detailsToggle() {
+  const button = el("button", "facts-toggle", detailsHidden() ? "Show details" : "Hide details");
+  button.type = "button";
+  button.setAttribute("aria-expanded", detailsHidden() ? "false" : "true");
+  button.addEventListener("click", () => {
+    applyDetails(!detailsHidden());
+    try {
+      localStorage.setItem(DETAILS_KEY, detailsHidden() ? "hidden" : "shown");
+    } catch (error) {
+      /* storage may be unavailable; the choice just will not persist */
+    }
+    button.focus();
+  });
+  return button;
+}
+
+function applyDetails(hidden) {
+  document.getElementById("chat").classList.toggle("details-hidden", hidden);
+  document.querySelectorAll(".facts-toggle").forEach((button) => {
+    button.textContent = hidden ? "Show details" : "Hide details";
+    button.setAttribute("aria-expanded", hidden ? "false" : "true");
+  });
+}
+
+(function restoreDetails() {
+  let stored = null;
+  try {
+    stored = localStorage.getItem(DETAILS_KEY);
+  } catch (error) {
+    stored = null;
+  }
+  if (stored === "hidden") applyDetails(true);
+})();
 
 function factTable(rows) {
   const table = document.createElement("table");
@@ -718,10 +784,17 @@ function dashboardTable(dashboard) {
   const head = document.createElement("thead");
   const headRow = document.createElement("tr");
   headRow.append(document.createElement("th"));
-  (dashboard.columns || []).forEach((column) => {
+  // A cell that starts with a figure is right-aligned; a column of mostly figures has a right-aligned header.
+  const isFigure = (value) => /^\s*[-+\u2212]?\d/.test(String(value ?? "")) || /^\s*[\u2013\u2014-]\s*$/.test(String(value ?? ""));
+  const numeric = (dashboard.columns || []).map((_, index) => {
+    const rows = dashboard.rows || [];
+    return rows.length > 0 && rows.filter((row) => isFigure((row.values || [])[index])).length * 2 >= rows.length;
+  });
+  (dashboard.columns || []).forEach((column, index) => {
     const cell = document.createElement("th");
     cell.scope = "col";
     cell.textContent = column;
+    if (numeric[index]) cell.className = "num";
     headRow.append(cell);
   });
   head.append(headRow);
@@ -735,6 +808,7 @@ function dashboardTable(dashboard) {
     (row.values || []).forEach((value) => {
       const cell = document.createElement("td");
       cell.textContent = value;
+      if (isFigure(value)) cell.className = "num";
       line.append(cell);
     });
     body.append(line);
@@ -954,12 +1028,14 @@ function renderLlmStatus() {
   });
 }
 
+// One line: where quotes go. The data and model live only in the ask bar (UI-8 item 5).
 function sideStatus() {
   renderLlmStatus();
-  const model = modelLabel(latestModel.model);
-  document.getElementById("side-status").textContent = latestModel.has_key
-    ? `${libraryName} · ${model}`
-    : `${libraryName} · add an LLM key when you want generated summaries`;
+  document.getElementById("side-status").textContent = !latestModel.has_key
+    ? "LLM off · counts only"
+    : isLocalEndpoint(latestModel.base_url)
+    ? "Runs on this laptop"
+    : "Sends quotes to an outside service";
 }
 
 async function loadModels() {
@@ -980,9 +1056,69 @@ function formatWhen(iso) {
   return date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
+// The model that wrote the chat's last answer, or none when the counts were shown.
+function historyModel(chat) {
+  if (chat.source && chat.source !== "model") return { short: "Counts only", full: "Model · none (filtered counts)" };
+  if (!chat.model) return { short: "", full: "" };
+  return { short: shortModel(chat.model), full: `Model · ${chat.model}` };
+}
+
+function shortModel(id) {
+  const name = modelLabel(id).split("/").pop();
+  return name.length > 18 ? `${name.slice(0, 17)}…` : name;
+}
+
+function formatDay(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function formatFull(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString(undefined, { weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+function historyTip() {
+  let tip = document.getElementById("history-tip");
+  if (!tip) {
+    tip = el("div", "history-tip");
+    tip.id = "history-tip";
+    tip.setAttribute("role", "tooltip");
+    tip.hidden = true;
+    document.body.append(tip);
+  }
+  return tip;
+}
+
+function showTip(anchor, lines) {
+  const tip = historyTip();
+  tip.replaceChildren(...lines.map((line, index) => el("span", index === 0 ? "tip-title" : "", line)));
+  tip.hidden = false;
+  const box = anchor.getBoundingClientRect();
+  const width = Math.min(320, window.innerWidth - 16);
+  tip.style.maxWidth = `${width}px`;
+  let left = box.right + 8;
+  if (left + width > window.innerWidth - 8) left = Math.max(8, box.left);
+  let top = box.top;
+  const height = tip.offsetHeight;
+  if (top + height > window.innerHeight - 8) top = Math.max(8, window.innerHeight - 8 - height);
+  if (left === box.left) top = Math.min(box.bottom + 4, window.innerHeight - 8 - height);
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+}
+
+function hideTip() {
+  historyTip().hidden = true;
+}
+
+document.getElementById("history-list").addEventListener("scroll", hideTip, { passive: true });
+
 async function loadHistory() {
   const payload = await fetch("/api/chats").then((item) => item.json());
   const list = document.getElementById("history-list");
+  hideTip();
   list.replaceChildren();
   const chats = payload.chats || [];
   if (!chats.length) {
@@ -994,8 +1130,15 @@ async function loadHistory() {
     const button = el("button", chat.id === currentId ? "history-item is-on" : "history-item");
     button.type = "button";
     button.append(el("span", "history-title", chat.title));
-    const meta = [datasetLabel(chat.dataset), modelLabel(chat.model), formatWhen(chat.updated)].filter(Boolean).join(" · ");
+    const used = historyModel(chat);
+    const meta = [used.short, formatDay(chat.updated)].filter(Boolean).join(" · ");
     if (meta) button.append(el("span", "history-meta", meta));
+    const tip = [chat.title, used.full, formatFull(chat.updated)].filter(Boolean);
+    button.addEventListener("mouseenter", () => showTip(button, tip));
+    button.addEventListener("focus", () => showTip(button, tip));
+    button.addEventListener("mouseleave", hideTip);
+    button.addEventListener("blur", hideTip);
+    button.setAttribute("aria-describedby", "history-tip");
     button.addEventListener("click", () => openChat(chat.id));
     const remove = el("button", "history-delete");
     remove.type = "button";

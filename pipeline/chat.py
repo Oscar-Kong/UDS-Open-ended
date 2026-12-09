@@ -23,7 +23,7 @@ from pipeline.planner import can_replace, needs_plan, plan_question
 SYSTEM = (
     "You write a short brief for a university leader about one Northeastern survey item. "
     "Code has already counted the comments; the reader sees those counts in a side panel and a chart beside your text. "
-    "Write one paragraph in plain, professional English that anyone can follow: at least two full sentences and no more than three. "
+    "Write one paragraph in plain, professional English that a reader with no statistics training can follow: 3 or 4 short, precise sentences, never fewer than 3 and never more than 4. "
     "If the packet has a refusal, begin with that sentence word for word, then write at most one more sentence "
     "about what the note or the Mentions finding says is available (a refusal may be one or two sentences). Do not rank reasons after a refusal. "
     "Otherwise, answer the question the reader asked, in its own terms, in the first sentence. "
@@ -40,7 +40,7 @@ SYSTEM = (
     "Do not claim anything that is not a counted figure in the findings. Do not describe what some students believe "
     "from the quotations; the quotations are shown separately. "
     "When the findings compare two groups, name both groups. "
-    "When the findings have a Breakdown block, write 2 to 3 sentences from that block only. "
+    "When the findings have a Breakdown block, write 3 to 4 sentences from that block only. "
     "Name the group with the highest yes figure and the group with the lowest, with both values, as in "
     "'Bouve had the highest share of students saying yes (81%), and CPS the lowest (52%).' "
     "For a breakdown by year, describe the direction from the first year to the last instead, as in "

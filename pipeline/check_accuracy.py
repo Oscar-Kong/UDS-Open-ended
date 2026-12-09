@@ -429,7 +429,8 @@ SUMMARY_CASES = [
         "id": "short-answer",
         "question": "What is the main reason students feel they have an advantage?",
         "text": "Co-op is the advantage students explain most often, well ahead of any other reason. "
-        "Work experience and the alumni network come up far less often, so co-op is the place to look first.",
+        "Work experience and the alumni network come up far less often, so co-op is the place to look first. "
+        "The quotations below show how students put it in their own words.",
         "ok": True,
         "brevity": False,
     },
@@ -444,9 +445,11 @@ SUMMARY_CASES = [
         "id": "too-long",
         "question": "How many say yes, and how many say no?",
         "text": "Most students who take a clear position say yes. Few say no. Some are unsure. "
-        "Others give a mixed answer. Many comments give no position at all.",
+        "Others give a mixed answer. Many comments give no position at all. The rest are short.",
+        # Anything past 4 sentences is cut before it is shown.
+        "tidy": "Most students who take a clear position say yes. Few say no. Some are unsure. Others give a mixed answer.",
         "ok": True,
-        "brevity": True,
+        "brevity": False,
     },
     {
         "id": "repeats-sentence",
@@ -460,8 +463,9 @@ SUMMARY_CASES = [
         "id": "bullets-stripped",
         "question": "Where do students say there is no real advantage?",
         "text": "- Some students see no real difference from peers at other schools.\n"
-        "- Those comments are a finding of their own, not leftovers.",
-        "tidy": "Some students see no real difference from peers at other schools. Those comments are a finding of their own, not leftovers.",
+        "- Those comments are a finding of their own, not leftovers.\n"
+        "- The quotations below show how students put it.",
+        "tidy": "Some students see no real difference from peers at other schools. Those comments are a finding of their own, not leftovers. The quotations below show how students put it.",
         "ok": True,
         "brevity": False,
     },
@@ -488,7 +492,8 @@ SUMMARY_CASES = [
     {
         "id": "spelled-small-number",
         "question": "What is the main reason students feel they have an advantage?",
-        "text": "Students name co-op far more often than any other advantage. Three other reasons come up much less often.",
+        "text": "Students name co-op far more often than any other advantage. Three other reasons come up much less often. "
+        "The quotations below show how students put it in their own words.",
         "ok": True,
         "brevity": False,
         "language": False,
@@ -519,7 +524,8 @@ SUMMARY_CASES = [
         "id": "language-good",
         "question": "What changed in the reasons after 2020?",
         "text": "Co-op and internships came up about as often in both periods ({coop_a}% vs {coop_b}%). "
-        "Students in the later period were a little less likely to say yes.",
+        "Students in the later period were a little less likely to say yes. "
+        "The table gives the counts for each period.",
         "ok": True,
         "brevity": False,
         "language": False,
@@ -535,7 +541,8 @@ SUMMARY_CASES = [
         "id": "compare-gap",
         "question": "How do undergraduate and graduate students differ?",
         "text": "Graduate students were less likely to say yes than undergraduates: {yes_b}% vs {yes_a}%. "
-        "Both groups most often name co-op and internships.",
+        "Both groups most often name co-op and internships. "
+        "The quotations below show how students in each group put it.",
         "ok": True,
         "brevity": False,
         "language": False,
@@ -544,7 +551,8 @@ SUMMARY_CASES = [
         "id": "breakdown-college",
         "question": "give me yes and no count as per colleges",
         "text": "{top} had the highest share of students saying yes ({top_share}%), and {low} the lowest ({low_share}%). "
-        "Co-op and internships is the leading reason in every college.",
+        "Co-op and internships is the leading reason in every college. "
+        "The chart shows how students answered in each college.",
         "ok": True,
         "brevity": False,
         "language": False,
@@ -553,7 +561,8 @@ SUMMARY_CASES = [
         "id": "breakdown-year",
         "question": "How has the yes share changed each year from 2016 to 2026?",
         "text": "The share of students saying yes fell from {first_share}% in 2016 to {last_share}% in 2026. "
-        "Co-op and internships is the leading reason in every year.",
+        "Co-op and internships is the leading reason in every year. "
+        "The chart shows how students answered in each year.",
         "ok": True,
         "brevity": False,
         "language": False,
@@ -562,7 +571,8 @@ SUMMARY_CASES = [
         "id": "breakdown-few",
         "question": "What is the yes share by college at the Seattle campus?",
         "text": "{top} had the highest share of students saying yes ({top_share}%), and {low} the lowest ({low_share}%). "
-        "CSSH and Science had too few comments to rank.",
+        "CSSH and Science had too few comments to rank. "
+        "The chart shows how students answered in each college.",
         "ok": True,
         "brevity": False,
         "language": False,
@@ -714,6 +724,8 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("connections", _connections()))
     outcomes.append(("history-edit", _history_edit()))
     outcomes.append(("topic-stop-list", _topic_stop_list()))
+    outcomes.append(("brevity-range", _brevity_range(records)))
+    outcomes.append(("history-source", _history_source()))
     outcomes.append(("quote-retrieval", _quote_retrieval(records)))
     outcomes.append(("quote-outside-slice", _quote_outside_slice(records)))
     outcomes.append(("grounding-retry", _grounding_retry(records)))
@@ -882,6 +894,44 @@ def _grounded_fallbacks(records) -> list[str]:
         found = [item for items in grounding_problems(text, result).values() for item in items]
         found += quote_slice_problems(result)
         problems.extend(f"{question!r}: {item}" for item in found)
+    return problems
+
+
+def _history_source() -> list[str]:
+    """History lists who wrote each chat's last answer, so the sidebar shows the model actually used."""
+    import tempfile
+
+    from pipeline.history import ChatLog
+
+    problems = []
+    with tempfile.TemporaryDirectory() as folder:
+        log = ChatLog(Path(folder) / "chats.json")
+        counted = log.append_turn(None, "How many say yes?", {"text": "Most say yes.", "source": "filter"}, "gemma3:4b")
+        written = log.append_turn(None, "How many say no?", {"text": "Few say no.", "source": "model"}, "gemma3:4b")
+        listed = {chat["id"]: chat for chat in log.list_public()}
+        if listed[counted["id"]].get("source") != "filter":
+            problems.append("a counts-only chat is not listed with source filter")
+        if listed[written["id"]].get("source") != "model" or listed[written["id"]].get("model") != "gemma3:4b":
+            problems.append("an LLM chat is not listed with its model and source")
+    return problems
+
+
+def _brevity_range(records) -> list[str]:
+    """Brevity notes a summary under 3 or over 4 sentences, and a refusal over 2."""
+    problems = []
+    result = answer(records, "How many say yes, and how many say no?")
+    refusal = answer(records, "What is the average starting salary?")
+    for text, packet, noted in (
+        ("Most say yes. Few say no.", result, True),
+        ("Most say yes. Few say no. Some are unsure.", result, False),
+        ("Most say yes. Few say no. Some are unsure. Others are mixed.", result, False),
+        ("Most say yes. Few say no. Some are unsure. Others are mixed. The rest are short.", result, True),
+        (refusal.get("refusal") or "", refusal, False),
+        ((refusal.get("refusal") or "") + " Some mention salary. Most do not. None give a figure.", refusal, True),
+    ):
+        got = bool(brevity_problems(text, packet))
+        if got != noted:
+            problems.append(f"{text[:40]!r}: brevity note is {got}, expected {noted}")
     return problems
 
 
@@ -1250,8 +1300,8 @@ def _headline_language(records) -> list[str]:
         if refusal:
             if not 1 <= count <= 2:
                 problems.append(f"{case['question']!r}: refusal summary has {count} sentences, expected 1 or 2")
-        elif not 2 <= count <= 3:
-            problems.append(f"{case['question']!r}: summary has {count} sentences, expected 2 or 3")
+        elif not 3 <= count <= 4:
+            problems.append(f"{case['question']!r}: summary has {count} sentences, expected 3 or 4")
     return problems
 
 
@@ -1806,7 +1856,9 @@ def spelled_numbers(text: str) -> list[str]:
 
 # A summary longer than this, or one that restates more than one figure the
 # reader already sees, gets a Brevity note. It never fails the answer.
-BREVITY_SENTENCES = 3
+BREVITY_SENTENCES = 4
+BREVITY_MIN_SENTENCES = 3
+REFUSAL_MAX_SENTENCES = 2
 BREVITY_SHOWN_FIGURES = 1
 
 
@@ -1818,10 +1870,13 @@ def brevity_problems(text: str, result: dict) -> list[str]:
     problems = []
     sentences = split_sentences(text or "")
     refusal = bool(result.get("refusal")) or result.get("support") == "insufficient" or result.get("mode") == "unsupported"
-    if len(sentences) > BREVITY_SENTENCES:
+    if refusal:
+        if len(sentences) > REFUSAL_MAX_SENTENCES:
+            problems.append(f"the refusal has {len(sentences)} sentences, more than {REFUSAL_MAX_SENTENCES}")
+    elif len(sentences) > BREVITY_SENTENCES:
         problems.append(f"the summary has {len(sentences)} sentences, more than {BREVITY_SENTENCES}")
-    if not refusal and len(sentences) < 2:
-        problems.append("the summary is a single sentence; it should be two or three")
+    elif len(sentences) < BREVITY_MIN_SENTENCES:
+        problems.append(f"the summary has {len(sentences)} sentence{'s' if len(sentences) != 1 else ''}; it should be 3 or 4")
     seen: list[set[str]] = []
     for sentence in sentences:
         words = set(normalize(sentence).split())

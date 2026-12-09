@@ -512,10 +512,10 @@ def answer(
 
 
 def fallback_summary(payload: dict) -> str:
-    """The no-key / LLM-failed summary: 2-3 plain sentences from counted figures only.
+    """The no-key / LLM-failed summary: 3-4 plain sentences from counted figures only.
 
     Sentence 1 is the headline (the direct answer). Sentence 2 is the main
-    supporting fact or difference, and an optional third adds context. A
+    supporting fact or difference; the third and fourth add context. A
     refusal stays 1-2 sentences. Shown figures are not repeated past the
     headline, so the side panel is not read back number by number.
     """
@@ -539,8 +539,8 @@ def fallback_summary(payload: dict) -> str:
         if not breakdown.get("lead_differs"):
             extras.append(lead)
         sentences = _split(headline) + [item for item in extras if item]
-        if len(sentences) < 2:
-            sentences.append("The table lists the yes and no counts for each one.")
+        noun = {"college": "college", "level": "level", "campus": "campus", "year": "year"}.get(breakdown.get("by"), "group")
+        sentences.append(f"The chart shows how students answered in each {noun}.")
     elif payload.get("mode") == "compare" and len(slices) >= 2:
         sentences = _compare_fallback(headline, slices[0], slices[1])
     elif payload.get("mode") == "stance":
@@ -552,7 +552,11 @@ def fallback_summary(payload: dict) -> str:
         sentence = sentence.strip()
         if sentence and sentence not in cleaned:
             cleaned.append(sentence)
-    return " ".join(cleaned[:3])
+    if len(cleaned) < 3 and any(piece.get("quotes") for piece in slices):
+        cleaned.append("The quotations below show how students put it in their own words.")
+    if len(cleaned) < 3:
+        cleaned.append("The chart and the panel beside it give the full counts.")
+    return " ".join(cleaned[:4])
 
 
 def _split(text: str) -> list[str]:
@@ -578,7 +582,11 @@ def _stance_fallback(headline: str, piece: dict) -> list[str]:
         second = "No answers were less common, and unsure or mixed answers made up a smaller part of the comments."
     else:
         second = "More students said no than yes, and unsure or mixed answers made up a smaller part of the comments."
-    return [headline, second]
+    sentences = [headline, second]
+    lead = _public_lead(piece)
+    if lead:
+        sentences.append(f"Among comments that give a reason, {lead['label'].lower()} comes up most often.")
+    return sentences
 
 
 def _theme_fallback(headline: str, piece: dict) -> list[str]:
@@ -632,7 +640,7 @@ def _compare_fallback(headline: str, left: dict, right: dict) -> list[str]:
             sentences.append(
                 f"{_cap(plain_group(low['label']))} were also less likely to say yes than {plain_group(high['label'])}."
             )
-    elif left_lead and right_lead:
+    if left_lead and right_lead:
         if left_lead["id"] == right_lead["id"]:
             sentences.append(f"Both groups most often name {left_lead['label'].lower()}.")
         else:

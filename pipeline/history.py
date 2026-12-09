@@ -26,6 +26,11 @@ class ChatLog:
                 "id": chat.get("id"),
                 "title": chat.get("title") or "New chat",
                 "model": chat.get("model") or "",
+                # Who wrote the last answer: "model" for the LLM, else the counted summary.
+                "source": next(
+                    (m.get("source") or "" for m in reversed(chat.get("messages") or []) if m.get("role") == "assistant"),
+                    "",
+                ),
                 "dataset": chat.get("dataset") or "",
                 "updated": chat.get("updated") or "",
                 "n": len(chat.get("messages") or []),
