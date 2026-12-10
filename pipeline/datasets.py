@@ -11,6 +11,7 @@ import csv
 import threading
 from pathlib import Path
 
+from pipeline import profiles
 from pipeline.corpus import _blank, text_column
 
 UPLOAD_ID = "upload"
@@ -73,7 +74,8 @@ def _count(path: Path) -> int | None:
     try:
         with path.open(newline="", encoding="utf-8-sig") as handle:
             reader = csv.DictReader(handle)
-            field = text_column(list(reader.fieldnames or []))
+            # Project CSVs are in the advantage survey's layout, whichever survey is active.
+            field = text_column(list(reader.fieldnames or []), profiles.load(profiles.DEFAULT_ID))
             if not field:
                 return None
             total = sum(1 for row in reader if _blank(row.get(field)))

@@ -29,6 +29,11 @@ FILTERED = "Filtered counts"
 
 
 def scenarios() -> list[dict]:
+    """The six UDS evaluation questions, only while the UDS profile is active."""
+    from pipeline import profiles
+
+    if profiles.active()["id"] != profiles.DEFAULT_ID:
+        return []
     rows = []
     for case in CASES:
         rows.append(
