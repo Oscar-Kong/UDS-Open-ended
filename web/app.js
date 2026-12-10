@@ -307,11 +307,17 @@ function addTurn(role, text, quotes, accuracy, findings, dashboard, modelName, s
     quotes.forEach((quote) => {
       const block = document.createElement("blockquote");
       block.append(el("p", "", quote.text));
-      const bits = [];
-      if (quote.college) bits.push(quote.college);
-      if (quote.year) bits.push(String(quote.year));
-      bits.push(`#${quote.id}`);
-      block.append(el("footer", "", bits.join(" · ")));
+      // A comparison or breakdown labels each quotation with its group.
+      if (quote.group && new Set(quotes.map((item) => item.group)).size > 1) block.prepend(el("p", "quote-group", quote.group));
+      let meta = quote.meta;
+      if (!meta) {
+        const bits = [];
+        if (quote.college) bits.push(quote.college);
+        if (quote.year) bits.push(String(quote.year));
+        bits.push(`#${quote.id}`);
+        meta = bits.join(" · ");
+      }
+      block.append(el("footer", "", meta));
       list.append(block);
     });
     later.push(list);

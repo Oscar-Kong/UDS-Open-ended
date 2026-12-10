@@ -3175,6 +3175,11 @@ def quote_slice_problems(result: dict) -> list[str]:
         for quote in piece.get("quotes") or []:
             if quote.get("id") not in members:
                 problems.append(f"quote id {quote.get('id')} is not in the {piece.get('label') or 'slice'} slice")
+    for row in (result.get("breakdown") or {}).get("rows") or []:
+        members = row.get("members")
+        for quote in row.get("quotes") or []:
+            if members is not None and quote.get("id") not in members:
+                problems.append(f"quote id {quote.get('id')} is not in the {row.get('label') or 'group'} group")
     return problems
 
 

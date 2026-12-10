@@ -353,7 +353,9 @@ def _group_quotes(result: dict, case: str, expected: str) -> tuple[str, str, str
     if result.get("mode") == "breakdown":
         names = {row["label"] for row in (result.get("breakdown") or {}).get("rows") or []}
         ok = bool(quotes) and all(quote.get("group") in names for quote in quotes)
-        ok = ok and all(quote.get("in_group") for quote in quotes) and len({quote.get("group") for quote in quotes}) >= 2
+        keys = {row["label"]: row["key"] for row in (result.get("breakdown") or {}).get("rows") or []}
+        ok = ok and all(quote.get("college") == keys.get(quote.get("group")) for quote in quotes)
+        ok = ok and len({quote.get("group") for quote in quotes}) == len([r for r in result["breakdown"]["rows"] if r.get("enough")])
         return case, expected, f"{[(q.get('group'), q['id']) for q in quotes]}", ok
     by_label = {piece["label"]: piece for piece in groups}
     seen = {quote.get("group") for quote in quotes}

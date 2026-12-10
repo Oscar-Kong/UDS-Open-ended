@@ -939,26 +939,36 @@ def _share(part: int, whole: int) -> int:
     return round(100 * part / whole) if whole else 0
 
 
+def _quote_meta(quote: dict) -> str:
+    """Level · college · year · #id, as in "Undergraduate · Bouve College of Hlth Sciences · 2024 · #6910"."""
+    bits = [str(quote[key]) for key in ("level", "college", "year") if quote.get(key)]
+    return " · ".join(bits + [f"#{quote['id']}"])
+
+
+def _quote_out(quote: dict, group: str) -> dict:
+    out = {key: quote.get(key) for key in ("id", "text", "year", "college", "level", "campus", "words")}
+    out["group"] = group
+    out["meta"] = _quote_meta(quote)
+    return out
+
+
 def _quotes(result: dict) -> list[dict]:
-    """Up to three quotations. A comparison takes turns so both groups appear."""
+    """Up to three quotations; a comparison or breakdown takes turns so every group appears,
+    each labeled with its group and drawn from inside it."""
+    rows = (result.get("breakdown") or {}).get("rows") or []
+    if result.get("mode") == "breakdown" and any(row.get("quotes") for row in rows):
+        ranked = sorted((row for row in rows if row.get("quotes")), key=lambda row: row.get("rank") or 999)
+        return [_quote_out(row["quotes"][0], row["label"]) for row in ranked]
     pools = []
     for piece in result.get("slices") or []:
-        pool = [
-            {
-                "id": quote["id"],
-                "text": quote["text"],
-                "year": quote["year"],
-                "college": quote["college"],
-                "words": quote["words"],
-            }
-            for quote in piece.get("quotes") or []
-        ]
+        pool = [_quote_out(quote, piece.get("label") or "") for quote in piece.get("quotes") or []]
         if pool:
             pools.append(pool)
+    limit = max(3, len(pools))
     chosen = []
-    while len(chosen) < 3 and any(pools):
+    while len(chosen) < limit and any(pools):
         for pool in pools:
-            if pool and len(chosen) < 3:
+            if pool and len(chosen) < limit:
                 chosen.append(pool.pop(0))
     return chosen
 

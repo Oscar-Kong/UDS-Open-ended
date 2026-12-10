@@ -1593,6 +1593,13 @@ def _breakdown(records: list[Record], by: str, spec: dict, text: str = "") -> di
 
     lead = _lead(overall)
     quotes = _quotes(overall["records"], [], [], None if lead is None else lead["id"], text) if support == "enough" else []
+    if support == "enough":
+        # One quotation per shown group, drawn from inside that group, so each is labeled by it.
+        for row in breakdown.get("rows") or []:
+            if row.get("enough") and row["key"] in parts:
+                picked = _quotes(parts[row["key"]], [], [], row.get("lead_id"), text)[:1]
+                row["quotes"] = [{**_quote_public(record), "group": row["label"]} for record in picked]
+                row["members"] = frozenset(record.id for record in parts[row["key"]])
     payload = {
         "mode": "breakdown",
         "support": support,

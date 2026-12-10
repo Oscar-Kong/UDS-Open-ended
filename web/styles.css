@@ -1125,3 +1125,4 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .theme-card label.keywords { display: grid; }
 
 .turn-notice { margin: 0 0 8px; padding: 8px 12px; border-left: 3px solid var(--color-accent); background: #ffffff; font-size: 14px; }
+.quote-group { margin: 0 0 4px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--color-subtle); }
