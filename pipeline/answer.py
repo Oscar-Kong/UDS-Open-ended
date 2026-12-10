@@ -188,6 +188,9 @@ def _answer(
     excluded = excluded_field(parsed["normalized"])
     if excluded:
         return _finish(_excluded_answer(records, spec, excluded), text, parsed, plan)
+    missing_college = None if (college or plan is not None) else unknown_college(parsed["normalized"], parsed["colleges"])
+    if missing_college:
+        return _finish(_unknown_college_answer(records, spec, missing_college), text, parsed, plan)
     qtype = PROFILE.get("question_type", "yes_no_explain")
     special = _question_type_answer(records, text, parsed, spec, qtype)
     if special is not None:
@@ -2147,6 +2150,53 @@ def excluded_field(normalized: str) -> str | None:
         if name and re.search(rf"\b{re.escape(name)}s?\b", normalized):
             return name
     return None
+
+
+_GENERIC_SCHOOL_WORDS = {
+    "this", "that", "these", "those", "each", "every", "which", "what", "my", "our", "your", "their", "other",
+    "any", "some", "same", "different", "one", "another", "whole", "entire", "grad", "graduate", "high",
+    "undergraduate", "undergrad", "law", "the", "a", "an", "northeastern", "neu", "own", "his", "her",
+}
+_STUDENT = r"(?:students?|majors?|grads?|graduates|undergrads?|people|alumni)"
+
+
+def unknown_college(normalized: str, named: list[str]) -> str | None:
+    """A school or college the question names as a student group that this data does not have."""
+    if named:
+        return None
+    patterns = (
+        rf"\b([a-z]+) (school|college) {_STUDENT}\b",
+        rf"\b(school|college) of ([a-z]+) {_STUDENT}\b",
+        rf"\b{_STUDENT} (?:in|at|from|of) (?:the )?([a-z]+) (school|college)\b",
+    )
+    alias_words = _alias_words()
+    for pattern in patterns:
+        match = re.search(pattern, normalized)
+        if not match:
+            continue
+        word = match.group(2) if match.group(1) in {"school", "college"} else match.group(1)
+        if word in _GENERIC_SCHOOL_WORDS or word in FUNCTION or word in alias_words:
+            continue
+        kind = match.group(1) if match.group(1) in {"school", "college"} else match.group(2)
+        return f"{kind} of {word}" if match.group(1) in {"school", "college"} else f"{word} {kind}"
+    return None
+
+
+def _unknown_college_answer(records, spec: dict, name: str) -> dict:
+    colleges = ", ".join(_short(college) for college, _ in COLLEGES)
+    line = f'There is no college called "{name}" in this data, so I can\'t answer for those students.'
+    piece = _summarize([], "No such college")
+    return {
+        "mode": "unsupported",
+        "support": "insufficient",
+        "headline": line,
+        "refusal": line,
+        "paragraphs": [line, f"The colleges in this data are {colleges}."] if colleges else [line],
+        "slices": [_public_slice(piece, [], None)],
+        "review_questions": [],
+        "scope": "No comments: the question names a college this data does not have.",
+        "note": f"The data has no {name}. Say that in the first sentence. Do not describe other colleges.",
+    }
 
 
 def _excluded_answer(records, spec: dict, field: str) -> dict:
