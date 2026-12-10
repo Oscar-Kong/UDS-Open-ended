@@ -493,6 +493,15 @@ def _rating_lines(rating: dict) -> list[str]:
     return lines
 
 
+# The base of every yes share, shown wherever a yes % is.
+BASE_NOTE = "Yes % = yes answers ÷ comments that start with a clear yes, no, mixed or unsure answer."
+
+
+def _clear(piece: dict) -> int:
+    stance = piece.get("stance") or {}
+    return sum(stance.get(name, 0) for name in ("yes", "no", "mixed", "unsure"))
+
+
 def _breakdown_lines(breakdown: dict) -> list[str]:
     """Every figure a breakdown summary may use: one line per ranked group, then the small,
     cut, and missing groups. Groups under the floor carry no yes figure."""
@@ -506,7 +515,8 @@ def _breakdown_lines(breakdown: dict) -> list[str]:
             continue
         lead = (row.get("lead") or "none clears the floor").lower()
         lines.append(
-            f"{row['label']}: {row['comments']:,} comments, {row['yes']:,} yes, {row['no']:,} no, {row['unsure']:,} unsure, "
+            f"{row['label']}: {row['comments']:,} comments, {row['clear']:,} clear answers, "
+            f"{row['yes']:,} yes, {row['no']:,} no, {row['unsure']:,} unsure, "
             f"{row['yes_share']}% say yes and {row['no_share']}% say no, leading reason {lead}."
         )
     if ranked:
@@ -663,10 +673,27 @@ def _compare_donuts(slices: list[dict], support: str) -> dict | None:
     note = "Of the comments in each group with a clear opening answer."
     if support == "thin":
         note += " One side is thin, so the gap may be the sample size."
+    note += " " + BASE_NOTE
+
+    def cell(piece: dict, name: str) -> str:
+        count = int((piece.get("stance") or {}).get(name, 0))
+        return f"{count:,} · {_share(count, _clear(piece))}%"
+
+    table = {
+        "columns": names,
+        "rows": [
+            {"label": "Clear answers", "values": [f"{_clear(piece):,}" for piece in slices]},
+            {"label": "Yes", "values": [_yes_cell(piece) for piece in slices]},
+            {"label": "No", "values": [cell(piece, "no") for piece in slices]},
+            {"label": "Mixed", "values": [cell(piece, "mixed") for piece in slices]},
+            {"label": "Unsure", "values": [cell(piece, "unsure") for piece in slices]},
+        ],
+    }
     return {
         "kind": "donuts",
         "title": f"How students answered: {names[0]} and {names[1]}",
         "note": note,
+        "table": table,
         "groups": groups,
         "rows": [dict(row, label=f"{group['label']} · {row['label']}") for group in groups for row in group["rows"]],
     }
@@ -719,6 +746,7 @@ def _compare_table(slices: list[dict], support: str, mentions: dict | None = Non
     rows += [
         {"label": "Comments", "values": [f"{piece.get('n', 0):,}" for piece in slices]},
         {"label": "Explanations", "values": [f"{(piece.get('buckets') or {}).get('pass', 0):,}" for piece in slices]},
+        {"label": "Clear answers", "values": [f"{_clear(piece):,}" for piece in slices]},
         {"label": "Yes", "values": [_yes_cell(piece) for piece in slices]},
         {"label": "No", "values": [f"{(piece.get('stance') or {}).get('no', 0):,}" for piece in slices]},
     ]
@@ -742,6 +770,7 @@ def _compare_table(slices: list[dict], support: str, mentions: dict | None = Non
     note = "One side is thin, so the gap may be the sample size." if support == "thin" else "Same survey item and the same hard filter on each group."
     if mentions and mentions.get("topic"):
         note += f" Each column is the comments that mention {mentions['topic']}."
+    note += " " + BASE_NOTE
     title = f"Comments that mention {mentions['topic']}: " if mentions and mentions.get("topic") else "Reasons students give: "
     return {"kind": "table", "title": f"{title}{columns[0]} and {columns[1]}", "note": note, "columns": columns, "rows": rows}
 
@@ -831,7 +860,7 @@ def _breakdown_chart(breakdown: dict) -> dict | None:
     points = []
     for row in rows:
         if row.get("enough") and row.get("yes_share") is not None:
-            text = f"{row['yes_share']}% yes"
+            text = f"{row['yes_share']}% of clear answers"
         else:
             text = "Not enough comments"
         points.append(
@@ -860,6 +889,7 @@ def _breakdown_chart(breakdown: dict) -> dict | None:
         notes.append("Red is yes, black is no, grey is mixed or unsure, among comments with a clear opening answer.")
         if few:
             notes.append("Groups with too few comments are listed last, with no bar.")
+    notes.append(BASE_NOTE)
     if breakdown.get("caveat"):
         notes.append(breakdown["caveat"])
     if breakdown.get("missing"):
@@ -870,11 +900,11 @@ def _breakdown_chart(breakdown: dict) -> dict | None:
     for row in rows:
         if row.get("enough"):
             values = [
-                f"{row['comments']:,}", f"{row['yes']:,}", f"{row['no']:,}", f"{row['unsure']:,}",
-                f"{row['yes_share']}%" if row.get("yes_share") is not None else "—", row.get("lead") or "—",
+                f"{row['comments']:,}", f"{row['clear']:,}", f"{row['yes']:,}", f"{row['no']:,}", f"{row['unsure']:,}",
+                f"{row['yes_share']}% of clear answers" if row.get("yes_share") is not None else "—", row.get("lead") or "—",
             ]
         else:
-            values = [f"{row['comments']:,}", "—", "—", "—", "Not enough comments", "—"]
+            values = [f"{row['comments']:,}", f"{row.get('clear') or 0:,}", "—", "—", "—", "Not enough comments", "—"]
         table_rows.append({"label": row["label"], "values": values})
     return {
         "kind": kind,
@@ -882,7 +912,7 @@ def _breakdown_chart(breakdown: dict) -> dict | None:
         "note": " ".join(notes),
         "rows": points,
         "table": {
-            "columns": ["Comments", "Yes", "No", "Unsure", "Yes share", "Leading reason"],
+            "columns": ["Comments", "Clear answers", "Yes", "No", "Unsure", "Yes share", "Leading reason"],
             "rows": table_rows,
         },
     }
@@ -894,7 +924,7 @@ def _yes_cell(piece: dict) -> str:
     yes = int(stance.get("yes", 0))
     if not labeled:
         return f"{yes:,}"
-    return f"{yes:,} · {_share(yes, labeled)}%"
+    return f"{yes:,} · {_share(yes, labeled)}% of clear answers"
 
 
 def _lead_cell(piece: dict) -> str:

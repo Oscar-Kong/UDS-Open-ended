@@ -745,15 +745,16 @@ _CHANGE_WORDS = {"change", "changed", "changes", "compare", "compared", "compari
 # "graduates", so "graduates of 2024" or "by graduate vs undergraduate" are not
 # breakdowns. "as per" is read through "per".
 _BREAKDOWN_NOUNS = {
-    "college": ("college", "colleges"),
+    "college": ("college", "colleges", "school", "schools"),
     "year": ("year", "years"),
     "level": ("level", "levels"),
     "campus": ("campus", "campuses"),
 }
 _BASE_NOUNS = {key: tuple(value) for key, value in _BREAKDOWN_NOUNS.items()}
-_BREAKDOWN_TRIGGERS = {"each", "every", "all", "per", "by", "across"}
+# "Which college says yes most" ranks every college, so it is a breakdown too.
+_BREAKDOWN_TRIGGERS = {"each", "every", "all", "per", "by", "across", "which"}
 _BREAKDOWN_FILLERS = {
-    "the", "of", "their", "student", "students", "graduating", "grad", "school", "single",
+    "the", "of", "their", "student", "students", "graduating", "grad", "single",
     "individual", "separate", "different", "various", "respective", "all", "each", "every",
 }
 BREAKDOWN_MIN_COMMENTS = 20

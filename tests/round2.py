@@ -328,7 +328,7 @@ def _base_cases(records) -> list[tuple[str, str, str, bool]]:
     clear = body.get("Clear answers") or []
     yes = body.get("Yes") or []
     labels = [row["label"] for row in table.get("rows") or []]
-    packet = chat._packet(result)
+    packet = chat._packet(_enriched(result))
     packet_text = str(packet)
     rows.append((
         f"{question} (base)",
