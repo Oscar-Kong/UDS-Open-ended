@@ -2545,7 +2545,7 @@ def score_output(result: dict, text: str, records) -> dict:
 
     number_problems = [
         item for item in check_summary(text, result) if item.startswith("number")
-    ]
+    ] + label_problems(text, result)
     if number_problems:
         numbers = {"ok": False, "label": "Numbers", "detail": number_problems[0][:1].upper() + number_problems[0][1:] + "."}
     else:
@@ -2868,6 +2868,89 @@ def figure_problems(text: str, result: dict) -> list[str]:
         else:
             problems.append(f"number {written} is not in the packet")
     return problems
+
+
+_NUM = r"(\d{1,3}(?:,\d{3})+|\d+)(\s*%|\s*percent\b)?"
+_ATTACH_VERBS = r"(?:mention|mentions|mentioned|name|names|named|cite|cites|cited|point to|points to|list|lists|listed|give|gives|gave|raise|raises|raised)"
+
+
+def _item_figures(result: dict) -> dict[tuple[str, str], dict[str, set[int]]]:
+    """Each reason's, group's, and yes/no answer's own figures in the packet, as counts and percents."""
+    figures: dict[tuple[str, str], dict[str, set[int]]] = {}
+
+    def add(key: tuple[str, str], kind: str, value) -> None:
+        if isinstance(value, int):
+            figures.setdefault(key, {"count": set(), "percent": set()})[kind].add(value)
+
+    mentioned = [item.get("matched") for item in (result.get("mentions") or {}).get("groups") or []]
+    for piece in result.get("slices") or []:
+        stance = piece.get("stance") or {}
+        clear = sum(stance.get(name, 0) for name in ("yes", "no", "mixed", "unsure"))
+        for name in ("yes", "no", "mixed", "unsure"):
+            add(("stance", name), "count", stance.get(name, 0))
+            if clear:
+                add(("stance", name), "percent", round(100 * stance.get(name, 0) / clear))
+        for theme in piece.get("themes") or []:
+            add(("reason", theme["id"]), "count", theme.get("explanations"))
+            add(("reason", theme["id"]), "count", theme.get("short_labels"))
+            add(("reason", theme["id"]), "percent", theme.get("share"))
+            for value in mentioned:
+                add(("reason", theme["id"]), "count", value)
+    for row in (result.get("breakdown") or {}).get("rows") or []:
+        for name in ("yes", "no"):
+            add(("stance", name), "count", row.get(name))
+            add(("stance", name), "percent", row.get(f"{name}_share"))
+    return figures
+
+
+def _reason_at(fragment: str) -> str | None:
+    """The reason a fragment names first, from the survey's reason cues."""
+    best = None
+    for theme_id, pattern in _reason_cues().items():
+        match = re.search(pattern, fragment)
+        if match and (best is None or match.start() < best[0]):
+            best = (match.start(), theme_id)
+    return best[1] if best else None
+
+
+def label_problems(text: str, result: dict) -> list[str]:
+    """A count or percent attached to a reason or a yes/no answer must be that item's own figure.
+
+    "1,268 comments mention co-op" fails when co-op has 704: 1,268 is a real packet
+    number (all explanations), but not co-op's. Only tight attachments are read:
+    "N comments mention X", "N% name X", "X (N)", "X at N%", and "N% say yes".
+    """
+    figures = _item_figures(result)
+    lowered = (text or "").lower().replace("\u2019", "'")
+    problems = []
+
+    def judge(raw: str, percent: str | None, key: tuple[str, str] | None, written: str) -> None:
+        if key is None or key not in figures:
+            return
+        kind = "percent" if percent else "count"
+        value = int(raw.replace(",", ""))
+        own = figures[key][kind]
+        if not own or value in own:
+            return
+        name = _reason_label(key[1]) if key[0] == "reason" else f'"{key[1]}" answers'
+        right = ", ".join(f"{item:,}{'%' if percent else ''}" for item in sorted(own))
+        problems.append(f"number {written} is attached to {name}, but its own figure in the packet is {right}")
+
+    for match in re.finditer(rf"(?<![\w.,]){_NUM}(?:\s+[a-z']+){{0,5}}?\s+{_ATTACH_VERBS}\b([^.;:!?]{{0,70}})", lowered):
+        judge(match.group(1), match.group(2), (("reason", r) if (r := _reason_at(match.group(3))) else None), match.group(0).split()[0])
+    for match in re.finditer(rf"(?<![\w.,]){_NUM}(?:\s+(?:of\s+)?[a-z']+){{0,4}}?\s+(?:say|says|said|answer|answered|answering|saying)\s+(yes|no)\b", lowered):
+        judge(match.group(1), match.group(2), ("stance", match.group(3)), match.group(0).split()[0])
+    for theme_id, pattern in _reason_cues().items():
+        for cue in re.finditer(pattern, lowered):
+            tail = lowered[cue.end(): cue.end() + 40]
+            hit = re.match(rf"[a-z \-']{{0,24}}?(?:\(|\bat\s+|:\s*|\bwith\s+)\s*{_NUM}", tail)
+            if hit and not _reason_at(tail[: hit.start(1)].replace(cue.group(0), "")):
+                judge(hit.group(1), hit.group(2), ("reason", theme_id), hit.group(1) + (hit.group(2) or "").strip())
+    seen = []
+    for item in problems:
+        if item not in seen:
+            seen.append(item)
+    return seen
 
 
 def _entities(text: str) -> list[tuple[int, tuple[str, str]]]:
