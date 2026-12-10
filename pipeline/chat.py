@@ -82,8 +82,7 @@ def _reply(records: list[Record], message: str, settings: dict, result: dict) ->
         text = _complete(message, packet, settings)
     except Exception as exc:  # noqa: BLE001 — one retry already ran inside _complete
         grounded = _template(result)
-        reason = _short_error(exc)
-        note = f"The LLM did not respond ({reason}). This score is for the filtered summary."
+        note = _failure_note(exc)
         return _with_accuracy(grounded, result, records, "Filtered counts", note)
     payload = {
         "text": text,
@@ -94,6 +93,22 @@ def _reply(records: list[Record], message: str, settings: dict, result: dict) ->
         "dashboard": result.get("dashboard"),
     }
     return _with_accuracy(payload, result, records, "LLM")
+
+
+def _failure_note(exc: Exception) -> str:
+    """One status-line sentence. The summary stays the filtered headline."""
+    reason = _short_error(exc)
+    if _booking_failure(str(exc)) or _booking_failure(reason):
+        if "booking inactive" not in reason.lower():
+            reason = "Booking inactive. " + reason
+    return f"The LLM did not respond ({reason}). This score is for the filtered summary."
+
+
+def _booking_failure(text: str) -> bool:
+    lowered = (text or "").lower()
+    if "no_active_booking" in lowered or "gpu booking" in lowered:
+        return True
+    return "booking" in lowered and "expir" in lowered
 
 
 def _short_error(exc: Exception) -> str:

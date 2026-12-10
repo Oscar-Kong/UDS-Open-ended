@@ -225,42 +225,130 @@ def key_inventory(active: str) -> list[dict]:
     return rows
 
 
-def list_models(settings: dict) -> dict:
+def list_models(settings: dict, *, fetch=None, load_cache=None, save_cache=None) -> dict:
+    """Menu of models the saved endpoint can run.
+
+    A live list is cached and returned as the menu. A rejected key or an
+    inactive booking keeps the last saved names and says they are not available
+    now. Pass fetch / load_cache / save_cache only from tests.
+    """
     current = settings.get("model") or DEFAULT_SETTINGS["model"]
-    names: list[str] = []
-    error = ""
     key = (settings.get("api_key") or "").strip()
     base = (settings.get("base_url") or "").rstrip("/")
-    if key and base:
-        request = urllib.request.Request(
-            base + "/models",
-            headers={"Authorization": f"Bearer {key}"},
-            method="GET",
-        )
+    read_cache = load_cache or _load_model_cache
+    write_cache = save_cache or _save_model_cache
+    if not key:
+        return _model_menu(current, [], "nokey", "Save an LLM key in Library to load the model list.", live=False)
+    try:
+        status, raw = (fetch or _fetch_models)(base, key) if base else (0, "")
+    except (urllib.error.URLError, TimeoutError, OSError):
+        status, raw = 0, ""
+    names, reason = _parse_model_response(status, raw)
+    if names and not reason:
+        write_cache(base, names)
+        return _model_menu(current, names, "", "", live=True)
+    cached, recorded = _fallback_names(base, read_cache)
+    error = _down_error(reason, bool(cached or current), recorded, status)
+    return _model_menu(current, cached, reason, error, live=False)
+
+
+def _fetch_models(base: str, key: str) -> tuple[int, str]:
+    request = urllib.request.Request(
+        base + "/models",
+        headers={"Authorization": f"Bearer {key}"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return response.status, response.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", errors="replace")
+
+
+def _parse_model_response(status: int, raw: str) -> tuple[list[str], str]:
+    body = None
+    if raw:
         try:
-            with urllib.request.urlopen(request, timeout=20) as response:
-                body = json.loads(response.read().decode("utf-8"))
-            names = _model_names(body)
-        except urllib.error.HTTPError as exc:
-            error = f"The model list did not load (HTTP {exc.code})."
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
-            error = "The model list did not load. Check the endpoint in Library."
-    elif not key:
-        error = "Save an LLM key in Library to load the model list."
-    if names and not error:
-        _save_model_cache(base, names)
-    elif error and key:
-        cached = _load_model_cache(base)
-        if cached:
-            names = cached
-            error += " Showing the last list saved on this machine."
-        elif "dashlab" in base:
-            names = list(DASH_MODELS)
-            error += " Showing the names recorded for this endpoint."
-    if current and current not in names:
-        names.insert(0, current)
+            body = json.loads(raw)
+        except json.JSONDecodeError:
+            body = None
+    if status == 200 and body is not None:
+        names = _model_names(body)
+        if names:
+            return names, ""
+    return [], _provider_reason(status, raw or "")
+
+
+def _provider_reason(status: int, raw: str) -> str:
+    if _is_booking_down(raw):
+        return "booking"
+    text = raw.lower()
+    if status in (401, 403) or any(phrase in text for phrase in ("invalid api key", "incorrect api key", "unauthorized")):
+        return "rejected"
+    return "unreachable"
+
+
+def _is_booking_down(raw: str) -> bool:
+    """Dash says the GPU booking is not serving models."""
+    text = (raw or "").lower()
+    if "no_active_booking" in text or "gpu booking" in text:
+        return True
+    if "booking" in text and any(word in text for word in ("expir", "inactive", "ended", "renew", "not active", "no longer")):
+        return True
+    # GET /models returns this 503 when the booked GPU is down.
+    if "no ollama" in text or "ollama servers" in text:
+        return True
+    return False
+
+
+def _down_error(reason: str, showing: bool, recorded: bool, status: int) -> str:
+    if reason == "booking":
+        lead = "Booking inactive."
+    elif reason == "rejected":
+        lead = "Key rejected."
+    elif status and status != 200:
+        lead = f"Live model list unavailable (HTTP {status})."
+    else:
+        lead = "Live model list unavailable."
+    if not showing:
+        return lead
+    if recorded:
+        return lead + " Showing the names recorded for this endpoint, not the models available now."
+    return lead + " Showing the last saved names, not the models available now."
+
+
+def _fallback_names(base: str, load_cache) -> tuple[list[str], bool]:
+    cached = load_cache(base) if base else []
+    if cached:
+        return list(cached), False
+    if "dashlab" in (base or ""):
+        return list(DASH_MODELS), True
+    return [], False
+
+
+def _model_menu(current: str, names: list[str], reason: str, error: str, *, live: bool) -> dict:
     names = _unique(names)
-    return {"models": names, "model": current, "error": error}
+    notice = ""
+    select = current
+    if live and names and current not in names:
+        select = names[0]
+        notice = f"The saved model is not on this booking. Chat will use {select}."
+    elif current and current not in names:
+        names = _unique([current, *names])
+        select = current
+    return {
+        "models": names,
+        "model": current,
+        "select": select,
+        "error": error,
+        "live": live,
+        "reason": reason,
+        "notice": notice,
+    }
+
+
+_READY = {"ready", "running", "booked", "available", "active", "online", "serving"}
+_NOT_READY = {"stopped", "expired", "unavailable", "inactive", "offline", "error", "down", "absent"}
 
 
 def _model_names(body: dict | list) -> list[str]:
@@ -271,14 +359,34 @@ def _model_names(body: dict | list) -> list[str]:
     else:
         rows = []
     names = []
+    flags: list[bool | None] = []
     for item in rows:
         if isinstance(item, str) and item.strip():
             names.append(item.strip())
+            flags.append(None)
         elif isinstance(item, dict):
             name = item.get("id") or item.get("name")
-            if name:
+            if name and str(name).strip():
                 names.append(str(name).strip())
+                flags.append(_model_ready(item))
+    if any(flag is True for flag in flags):
+        names = [name for name, flag in zip(names, flags) if flag is True]
     return names
+
+
+def _model_ready(item: dict) -> bool | None:
+    for field in ("ready", "running", "booked", "available"):
+        if isinstance(item.get(field), bool):
+            return item[field]
+    for field in ("status", "state"):
+        value = item.get(field)
+        if isinstance(value, str) and value.strip():
+            token = value.strip().lower()
+            if token in _READY:
+                return True
+            if token in _NOT_READY:
+                return False
+    return None
 
 
 def _save_model_cache(base: str, names: list[str]) -> None:

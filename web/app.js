@@ -17,6 +17,9 @@ let latestModel = { has_key: false, model: "", base_url: "" };
 let libraryName = "";
 let modelNames = [];
 let listError = "";
+let listReason = "";
+let listLive = false;
+let modelNotice = "";
 let modelsChecked = false;
 let modelSynced = false;
 let evalCatalog = null;
@@ -468,8 +471,24 @@ function modelLabel(id) {
   return name || String(id);
 }
 
+function listedSelection(saved, names, live, suggested) {
+  const list = names || [];
+  if (live && list.length && (!saved || !list.includes(saved))) {
+    const selected = suggested && list.includes(suggested) ? suggested : list[0];
+    return { selected, switched: Boolean(saved) && saved !== selected };
+  }
+  return { selected: saved || list[0] || "", switched: false };
+}
+
 function setChatModel(name) {
   if (!name) return;
+  if (listLive && modelNames.length && !modelNames.includes(name)) {
+    const choice = listedSelection(name, modelNames, true, modelNames[0]);
+    if (choice.switched) {
+      modelNotice = `The saved model is not on this booking. Chat will use ${modelLabel(choice.selected)}.`;
+    }
+    name = choice.selected;
+  }
   if (![...chatModel.options].some((option) => option.value === name)) {
     chatModel.add(new Option(name, name));
   }
@@ -502,6 +521,7 @@ function renderModelMenu() {
 }
 
 function chooseModel(name) {
+  modelNotice = "";
   setChatModel(name);
   closeModelMenu();
   chatModel.dispatchEvent(new Event("change"));
@@ -530,7 +550,15 @@ function applyHint() {
     hint.textContent = "Answers use the filtered counts until an LLM key is saved in Library.";
     return;
   }
-  hint.textContent = listError ? "Live model list unavailable. Showing the saved names." : "";
+  if (modelNotice) {
+    hint.textContent = modelNotice;
+    return;
+  }
+  if (listError) {
+    hint.textContent = listError;
+    return;
+  }
+  hint.textContent = listLive ? "Live model list from the endpoint." : "";
 }
 
 const PLANNER_LABELS = {
@@ -550,7 +578,9 @@ function endpointHost(url) {
 function llmState() {
   if (!latestModel.has_key) return "No key · answers use the filtered counts";
   if (!modelsChecked) return "Checking…";
-  if (listError) return "Unreachable · showing saved model names";
+  if (listReason === "booking") return "Booking inactive";
+  if (listReason === "rejected") return "Key rejected";
+  if (!listLive && (listReason === "unreachable" || listError)) return "Unreachable · showing saved model names";
   return "Ready";
 }
 
@@ -594,12 +624,27 @@ function sideStatus() {
 async function loadModels() {
   const payload = await fetch("/api/models").then((item) => item.json());
   listError = payload.error || "";
+  listReason = payload.reason || "";
+  listLive = Boolean(payload.live);
   modelsChecked = true;
   modelNames = payload.models || [];
-  const current = chatModel.value || payload.model;
+  const saved = chatModel.value || payload.model || "";
   chatModel.replaceChildren();
   modelNames.forEach((name) => chatModel.add(new Option(name, name)));
-  setChatModel(current || payload.model);
+  const choice = listedSelection(saved, modelNames, listLive, payload.select);
+  modelNotice = choice.switched
+    ? payload.notice || `The saved model is not on this booking. Chat will use ${modelLabel(choice.selected)}.`
+    : "";
+  if (choice.selected) {
+    if (![...chatModel.options].some((option) => option.value === choice.selected)) {
+      chatModel.add(new Option(choice.selected, choice.selected));
+    }
+    chatModel.value = choice.selected;
+  }
+  renderModelMenu();
+  if (choice.switched && choice.selected) {
+    await saveSettings({ model: choice.selected }, { silent: true });
+  }
   applyHint();
 }
 
@@ -700,6 +745,8 @@ async function loadEvaluation() {
   evalCatalog = catalog;
   modelNames = models.models || modelNames;
   listError = models.error || "";
+  listReason = models.reason || "";
+  listLive = Boolean(models.live);
   renderEvalIntro(catalog);
   if (!evalRunning) fillEvalModels();
   renderSavedRuns(catalog.runs || []);
