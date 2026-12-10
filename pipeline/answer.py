@@ -32,6 +32,9 @@ COMPILED = [
 ]
 
 REVIEW = {theme["id"]: theme["review"] for theme in PROFILE["themes"] if theme.get("review")}
+# Words in a question that ask about a theme, even where the theme's comment patterns are
+# narrower ("experience" asks about work or industry experience). Never a mention search.
+FOCUS_WORDS = {theme["id"]: set(theme.get("question_words") or []) for theme in PROFILE["themes"]}
 
 COLLEGES = [(college["name"], list(college["aliases"])) for college in PROFILE["colleges"]]
 
@@ -578,8 +581,9 @@ _CUE_WORDS = {
 def _leftover(normalized: str, focus, residual: list[str]) -> list[str]:
     """Residual words that are not the matched reason and not a compare cue."""
     covered = set(_CUE_WORDS)
-    for _, label, patterns in focus:
+    for theme_id, label, patterns in focus:
         covered.update(label.lower().split())
+        covered.update(FOCUS_WORDS.get(theme_id, set()))
         for pattern in patterns:
             for match in pattern.finditer(normalized):
                 covered.update(match.group(0).split())
@@ -1657,9 +1661,10 @@ def _breakdown_copy(by: str, ranked: list[dict], few: list[dict]) -> tuple[str, 
 
 
 def _focus_themes(normalized: str) -> list[tuple[str, str, list[re.Pattern[str]]]]:
+    tokens = set(normalized.split())
     found = []
     for item in COMPILED:
-        if any(pattern.search(normalized) for pattern in item[2]):
+        if any(pattern.search(normalized) for pattern in item[2]) or tokens & FOCUS_WORDS.get(item[0], set()):
             found.append(item)
     return found
 
@@ -2475,11 +2480,12 @@ def _apply_profile(profile: dict) -> None:
     """Rebuild every survey-specific table from a newly activated profile."""
     global PROFILE, THEMES, COMPILED, REVIEW, COLLEGES, CAMPUSES, _SHORT, YEAR_FIRST, YEAR_LAST, _YEAR
     global LAW_LEVEL, META_WORDS, REFUSALS, REFUSAL_LINES, _MEASURES, FOLLOWUPS, CAMPUS_CAVEAT
-    global THEME_PHRASES, TYPO_TARGETS, _CAMPUS_NAMES, WEAK_ALIASES, NAME_WORDS
+    global THEME_PHRASES, TYPO_TARGETS, _CAMPUS_NAMES, WEAK_ALIASES, NAME_WORDS, FOCUS_WORDS
     PROFILE = profile
     THEMES = [(theme["id"], theme["label"], list(theme["patterns"])) for theme in profile["themes"]]
     COMPILED = [(theme_id, label, [re.compile(pattern) for pattern in patterns]) for theme_id, label, patterns in THEMES]
     REVIEW = {theme["id"]: theme["review"] for theme in profile["themes"] if theme.get("review")}
+    FOCUS_WORDS = {theme["id"]: set(theme.get("question_words") or []) for theme in profile["themes"]}
     COLLEGES = [(college["name"], list(college["aliases"])) for college in profile["colleges"]]
     CAMPUSES = [(campus["label"], campus["alias"]) for campus in profile["campuses"]]
     _SHORT = {college["name"]: college.get("short") or college["name"] for college in profile["colleges"]}

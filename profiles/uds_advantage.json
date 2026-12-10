@@ -356,7 +356,15 @@
       ],
       "phrase": "name co-op and internships",
       "planner_help": "co-op, internships",
-      "review": "Split co-op comments into three piles before anyone acts on them: co-op as the advantage, co-op missed or shortened, and co-op that was fine but not the main reason."
+      "review": "Split co-op comments into three piles before anyone acts on them: co-op as the advantage, co-op missed or shortened, and co-op that was fine but not the main reason.",
+      "question_words": [
+        "coop",
+        "coops",
+        "intern",
+        "interns",
+        "internship",
+        "internships"
+      ]
     },
     {
       "id": "experience",
@@ -369,7 +377,13 @@
       ],
       "phrase": "name work or industry experience",
       "planner_help": "work or industry experience, real-world, hands-on",
-      "review": "Work experience and co-op are easy to double-count. Treat experience-only comments separately when co-op is not named."
+      "review": "Work experience and co-op are easy to double-count. Treat experience-only comments separately when co-op is not named.",
+      "question_words": [
+        "experience",
+        "experiences",
+        "practical",
+        "industry"
+      ]
     },
     {
       "id": "network",
@@ -382,7 +396,14 @@
       ],
       "phrase": "name the network and alumni",
       "planner_help": "network, alumni, connections",
-      "review": "Ask whether network means alumni, classmates, or employers. In these comments the word is doing more than one job."
+      "review": "Ask whether network means alumni, classmates, or employers. In these comments the word is doing more than one job.",
+      "question_words": [
+        "network",
+        "networks",
+        "networking",
+        "alumni",
+        "connections"
+      ]
     },
     {
       "id": "reputation",
@@ -396,7 +417,13 @@
       ],
       "phrase": "name the Northeastern name and reputation",
       "planner_help": "name, brand, reputation, prestige",
-      "review": "Check whether the Northeastern name is the advantage students name when they are not talking about co-op, and in which colleges."
+      "review": "Check whether the Northeastern name is the advantage students name when they are not talking about co-op, and in which colleges.",
+      "question_words": [
+        "reputation",
+        "prestige",
+        "prestigious",
+        "brand"
+      ]
     },
     {
       "id": "career",
@@ -409,7 +436,13 @@
         "\\bjob offers?\\b"
       ],
       "phrase": "name hiring and the resume",
-      "planner_help": "hiring, resume, recruiting, career services, job offers"
+      "planner_help": "hiring, resume, recruiting, career services, job offers",
+      "question_words": [
+        "resume",
+        "resumes",
+        "recruiting",
+        "recruiters"
+      ]
     },
     {
       "id": "place",
@@ -464,7 +497,15 @@
         "\\bcurriculum\\b"
       ],
       "phrase": "name faculty and courses",
-      "planner_help": "professors, faculty, courses, curriculum"
+      "planner_help": "professors, faculty, courses, curriculum",
+      "question_words": [
+        "faculty",
+        "professors",
+        "professor",
+        "courses",
+        "coursework",
+        "curriculum"
+      ]
     }
   ],
   "question_words": [
