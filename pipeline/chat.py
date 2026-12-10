@@ -139,7 +139,7 @@ def _reply_one(records: list[Record], message: str, settings: dict, result: dict
     except Exception as exc:  # noqa: BLE001 — one retry already ran inside _complete
         grounded = _template(result)
         reason = failure_reason(exc, settings)
-        note = f"The LLM did not respond: {reason}. This answer is the counted summary instead."
+        note = f"The LLM did not respond: {reason.rstrip('.')}. This answer is the counted summary instead."
         return _with_accuracy(grounded, result, records, "Filtered counts", note)
     payload = {
         "text": text,
@@ -288,6 +288,10 @@ def _same_point(left: set[str], right: set[str]) -> bool:
     return shared / len(small | large) >= 0.8
 
 
+# A 403 or 429 for one model often means the key's plan does not include it.
+PLAN_HINT = "This model may not be available on your key's plan; try a Flash model or another connection."
+
+
 def failure_reason(exc: Exception, settings: dict) -> str:
     """One plain sentence on why the call failed. Never contains the key."""
     base = settings.get("base_url") or ""
@@ -306,9 +310,11 @@ def failure_reason(exc: Exception, settings: dict) -> str:
     if code:
         number = code.group(1)
         if number == "429":
-            return "the service is limiting requests (HTTP 429); wait and try again"
-        if number in {"401", "403"}:
-            return "the key was refused (HTTP " + number + "); check the key for this endpoint"
+            return "the service is limiting requests (HTTP 429); wait and try again. " + PLAN_HINT
+        if number == "403":
+            return "the key was refused for this model (HTTP 403). " + PLAN_HINT
+        if number == "401":
+            return "the key was refused (HTTP 401); check the key for this endpoint"
         if number == "404":
             return "the endpoint path or model name was not found (HTTP 404); check the endpoint and model"
         if number == "400" and "model" in lowered:
