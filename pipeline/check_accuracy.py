@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import pipeline.corpus as corpus
+from pipeline.numbers import percent
 from pipeline.answer import answer as _full_answer
 
 _REAL_LOAD = corpus.load
@@ -2424,7 +2425,7 @@ def _breakdown_recount(records) -> list[str]:
                 "unsure": sum(r.stance == "unsure" for r in mine),
             }
             clear = sum(r.stance in {"yes", "no", "unsure", "mixed"} for r in mine)
-            expected_share = round(100 * expected["yes"] / clear) if clear else None
+            expected_share = percent(expected["yes"], clear) if clear else None
             for key, value in expected.items():
                 if row[key] != value:
                     problems.append(f"{by} {row['label']}: {key} is {row[key]}, recount gives {value}")
@@ -2695,7 +2696,7 @@ def displayed_numbers(result: dict) -> set[int]:
                 if clear and no:
                     total = int(clear.group(1).replace(",", ""))
                     if total:
-                        shown.add(round(100 * int(no.group(1).replace(",", "")) / total))
+                        shown.add(percent(int(no.group(1).replace(",", "")), total))
         elif agent == "Reasons":
             for line in lines[:3]:
                 share = re.search(r"\((\d+)% of explanations\)", line)
@@ -2889,7 +2890,7 @@ def _item_figures(result: dict) -> dict[tuple[str, str], dict[str, set[int]]]:
         for name in ("yes", "no", "mixed", "unsure"):
             add(("stance", name), "count", stance.get(name, 0))
             if clear:
-                add(("stance", name), "percent", round(100 * stance.get(name, 0) / clear))
+                add(("stance", name), "percent", percent(stance.get(name, 0), clear))
         for theme in piece.get("themes") or []:
             add(("reason", theme["id"]), "count", theme.get("explanations"))
             add(("reason", theme["id"]), "count", theme.get("short_labels"))
@@ -2900,6 +2901,17 @@ def _item_figures(result: dict) -> dict[tuple[str, str], dict[str, set[int]]]:
         for name in ("yes", "no"):
             add(("stance", name), "count", row.get(name))
             add(("stance", name), "percent", row.get(f"{name}_share"))
+    # "N comments mention <anything>" is a mention count: some reason's own figure or a
+    # counted mention total, never a slice's total of comments.
+    figures[("mention", "any")] = {"count": set(), "percent": set()}
+    for key, values in list(figures.items()):
+        if key[0] == "reason":
+            figures[("mention", "any")]["count"] |= values["count"]
+            figures[("mention", "any")]["percent"] |= values["percent"]
+    for item in (result.get("mentions") or {}).get("groups") or []:
+        add(("mention", "any"), "count", item.get("matched"))
+        if item.get("of"):
+            add(("mention", "any"), "percent", percent(item.get("matched") or 0, item["of"]))
     return figures
 
 
@@ -2924,20 +2936,32 @@ def label_problems(text: str, result: dict) -> list[str]:
     lowered = (text or "").lower().replace("\u2019", "'")
     problems = []
 
-    def judge(raw: str, percent: str | None, key: tuple[str, str] | None, written: str) -> None:
+    def judge(raw: str, is_percent: str | None, key: tuple[str, str] | None, written: str) -> None:
         if key is None or key not in figures:
             return
-        kind = "percent" if percent else "count"
+        kind = "percent" if is_percent else "count"
         value = int(raw.replace(",", ""))
         own = figures[key][kind]
         if not own or value in own:
             return
-        name = _reason_label(key[1]) if key[0] == "reason" else f'"{key[1]}" answers'
-        right = ", ".join(f"{item:,}{'%' if percent else ''}" for item in sorted(own))
+        if key[0] == "reason":
+            name = _reason_label(key[1])
+        elif key[0] == "mention":
+            name = "a mention count"
+        else:
+            name = f'"{key[1]}" answers'
+        right = ", ".join(f"{item:,}{'%' if is_percent else ''}" for item in sorted(own))
         problems.append(f"number {written} is attached to {name}, but its own figure in the packet is {right}")
 
-    for match in re.finditer(rf"(?<![\w.,]){_NUM}(?:\s+[a-z']+){{0,5}}?\s+{_ATTACH_VERBS}\b([^.;:!?]{{0,70}})", lowered):
-        judge(match.group(1), match.group(2), (("reason", r) if (r := _reason_at(match.group(3))) else None), match.group(0).split()[0])
+    for match in re.finditer(rf"(?<![\w.,]){_NUM}(?:\s+[a-z']+){{0,5}}?\s+({_ATTACH_VERBS})\b([^.;:!?]{{0,70}})", lowered):
+        reason = _reason_at(match.group(4))
+        if reason:
+            key = ("reason", reason)
+        elif match.group(3).startswith("mention"):
+            key = ("mention", "any")
+        else:
+            key = None
+        judge(match.group(1), match.group(2), key, match.group(0).split()[0])
     for match in re.finditer(rf"(?<![\w.,]){_NUM}(?:\s+(?:of\s+)?[a-z']+){{0,4}}?\s+(?:say|says|said|answer|answered|answering|saying)\s+(yes|no)\b", lowered):
         judge(match.group(1), match.group(2), ("stance", match.group(3)), match.group(0).split()[0])
     for theme_id, pattern in _reason_cues().items():
@@ -3036,8 +3060,8 @@ def _slice_values(piece: dict) -> dict[str, int]:
     stance = piece.get("stance") or {}
     clear = sum(stance.get(name, 0) for name in ("yes", "no", "mixed", "unsure"))
     values = {
-        "yes": round(100 * stance.get("yes", 0) / clear) if clear else None,
-        "no": round(100 * stance.get("no", 0) / clear) if clear else None,
+        "yes": percent(stance.get("yes", 0), clear) if clear else None,
+        "no": percent(stance.get("no", 0), clear) if clear else None,
     }
     for theme in piece.get("themes") or []:
         values[theme["id"]] = theme.get("share")

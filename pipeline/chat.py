@@ -14,6 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from pipeline.numbers import percent
 from pipeline import profiles
 from pipeline.answer import answer
 from pipeline.check_accuracy import score_output, spelled_numbers
@@ -412,7 +413,7 @@ def _findings(result: dict) -> list[dict]:
         buckets = piece.get("buckets") or {}
         stance = piece.get("stance") or {}
         labeled = sum(stance.get(name, 0) for name in ("yes", "no", "mixed", "unsure"))
-        yes_share = round(100 * stance.get("yes", 0) / labeled) if labeled else 0
+        yes_share = percent(stance.get("yes", 0), labeled) if labeled else 0
         blocks.append(
             {
                 "agent": "Scope",
@@ -942,7 +943,7 @@ def _lead_cell(piece: dict) -> str:
 
 
 def _share(part: int, whole: int) -> int:
-    return round(100 * part / whole) if whole else 0
+    return percent(part, whole)
 
 
 def _quote_meta(quote: dict) -> str:

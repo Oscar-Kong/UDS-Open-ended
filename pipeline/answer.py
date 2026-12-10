@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from pipeline.numbers import percent
 from pipeline.corpus import Record, survey_question
 from pipeline import embeddings, profiles, retrieve
 from pipeline.profile import topic_stop_words
@@ -425,7 +426,7 @@ def _split(text: str) -> list[str]:
 def _public_yes(piece: dict) -> int:
     stance = piece.get("stance") or {}
     labeled = sum(stance.get(name, 0) for name in ("yes", "no", "mixed", "unsure"))
-    return round(100 * stance.get("yes", 0) / labeled) if labeled else 0
+    return percent(stance.get("yes", 0), labeled) if labeled else 0
 
 
 def _public_lead(piece: dict) -> dict | None:
@@ -2071,9 +2072,7 @@ def _short(college: str) -> str:
 
 
 def _pct(part: int, whole: int) -> int:
-    if not whole:
-        return 0
-    return round(100 * part / whole)
+    return percent(part, whole)
 
 
 # Question types (step 5d). The advantage survey is yes/no + explain, and none of

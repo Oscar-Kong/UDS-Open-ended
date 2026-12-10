@@ -67,3 +67,5 @@
 - Quotations carry `group` and `meta` (level · college · year · #id); comparisons alternate groups; breakdowns show one quotation per group from inside it (checked).
 - A named college the data lacks ("medical school students") refuses: There is no college called "medical school" in this data, so I can't answer for those students.
 - HTTP 403/429 add: This model may not be available on your key's plan; try a Flash model or another connection.
+- One rounding rule: `pipeline/numbers.percent` rounds halves up (17 of 40 = 43%), as Math.round does in the browser; answer, chat, and the checker all use it, never Python's round() (halves to even). A summary percent that differs from the displayed figure fails Numbers through `label_problems`.
+- "N comments mention <anything>" must be a reason's own figure or a counted mention total; a slice total ("1,673 comments mention the topic" for all of CSSH) fails the label check.

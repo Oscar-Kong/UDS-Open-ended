@@ -315,6 +315,50 @@ def _checker_cases(records) -> list[tuple[str, str, str, bool]]:
     scored = score_output(r2, added, records)
     failed = [check["label"] for check in scored["checks"] if not check["ok"]]
     rows.append(("Summary adding two group counts (7,648)", "fails", f"failed {failed}", "Numbers" in failed))
+    total = (
+        "1,673 comments mention the topic for CSSH students. Co-op and internships lead. "
+        "The quotations show how they put it."
+    )
+    scored = score_output(result, total, records)
+    failed = [check["label"] for check in scored["checks"] if not check["ok"]]
+    rows.append(("CSSH summary '1,673 comments mention the topic' (1,673 is all CSSH comments)",
+                 "fails the label check", f"failed {failed}", "Numbers" in failed))
+    rows.extend(_rounding_cases(records))
+    return rows
+
+
+def _rounding_cases(records) -> list[tuple[str, str, str, bool]]:
+    """One rounding rule everywhere: halves round up, as the chart in the browser does (17 of 40 = 43%)."""
+    from pipeline import answer as answer_module
+    from pipeline.check_accuracy import score_output
+
+    rows = []
+    values = {
+        "answer._pct": answer_module._pct(17, 40),
+        "chat._share": chat._share(17, 40),
+    }
+    piece = {
+        "label": "D'Amore-McKim", "n": 40, "kept": 40,
+        "buckets": {"pass": 30, "label_only": 0, "stance_only": 10, "exclude": 0},
+        "stance": {"yes": 17, "no": 13, "mixed": 6, "unsure": 4, "unlabeled": 0},
+        "themes": [{"id": "coop", "label": "Co-op and internships", "explanations": 12, "short_labels": 0, "share": 40}],
+        "quotes": [], "members": frozenset(),
+    }
+    result = {"mode": "stance", "support": "enough", "headline": "", "slices": [piece], "scope": "D'Amore-McKim"}
+    result = {**result, "findings": chat._findings(result), "dashboard": chat._dashboard(result)}
+    donut = {row["label"]: row["text"] for row in (result["dashboard"] or {}).get("rows") or []}
+    values["chart Yes"] = donut.get("Yes")
+    rows.append(("17 of 40 rounds the same everywhere", "43 in every module and the chart",
+                 str(values), values["answer._pct"] == 43 and values["chat._share"] == 43 and "43%" in str(donut.get("Yes"))))
+    text = "Fewer than half of D'Amore-McKim students say yes: 42% say yes. Co-op leads. The quotations show how they put it."
+    scored = score_output(result, text, records)
+    failed = [check["label"] for check in scored["checks"] if not check["ok"]]
+    rows.append(("D'Amore-McKim summary '42% say yes' while the chart shows 43%", "fails Numbers",
+                 f"failed {failed}", "Numbers" in failed))
+    text = text.replace("42%", "43%")
+    scored = score_output(result, text, records)
+    failed = [check["label"] for check in scored["checks"] if not check["ok"]]
+    rows.append(("D'Amore-McKim summary '43% say yes'", "passes", f"failed {failed}", not failed))
     return rows
 
 
