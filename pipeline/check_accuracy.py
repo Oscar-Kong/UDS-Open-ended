@@ -734,6 +734,8 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("survey-end-to-end", _survey_end_to_end()))
     outcomes.append(("excluded-fields", _excluded_fields_check(records)))
     outcomes.append(("upload-cleanup", _upload_cleanup_check()))
+    outcomes.append(("fix-round-2", _round2_check(records)))
+    outcomes.append(("college-wording-stress", _college_stress(records)))
     outcomes.append(("no-llm-arithmetic", _no_llm_arithmetic(records)))
     outcomes.append(("brevity-range", _brevity_range(records)))
     outcomes.append(("history-source", _history_source()))
@@ -884,6 +886,20 @@ def _grounding_retry(records) -> list[str]:
     finally:
         chat._complete = original
     return problems
+
+
+def _round2_check(records) -> list[str]:
+    """Teammate-testing cases (tests/round2.py): every row must pass."""
+    from tests import round2
+
+    return [f"{case}: expected {expected}; got {actual}" for case, expected, actual, ok in round2.cases(records) if not ok]
+
+
+def _college_stress(records) -> list[str]:
+    """Every college by official, short, informal, lowercase, unaccented, misspelled, and possessive name."""
+    from tests import round2
+
+    return round2.stress(records)[2]
 
 
 def _no_llm_arithmetic(records) -> list[str]:
