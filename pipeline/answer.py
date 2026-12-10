@@ -38,6 +38,10 @@ COLLEGES = [(college["name"], list(college["aliases"])) for college in PROFILE["
 CAMPUSES = [(campus["label"], campus["alias"]) for campus in PROFILE["campuses"]]
 
 _SHORT = {college["name"]: college.get("short") or college["name"] for college in PROFILE["colleges"]}
+# "business" or "science" alone is ordinary prose; it names a college only before a student noun.
+WEAK_ALIASES = {college["name"]: list(college.get("weak_aliases") or []) for college in PROFILE["colleges"]}
+# Words of a college's own name, consumed with a match so "School of Business" never becomes a topic.
+NAME_WORDS = {college["name"]: set(college.get("name_words") or []) for college in PROFILE["colleges"]}
 
 YEAR_FIRST = PROFILE["years"]["first"]
 YEAR_LAST = PROFILE["years"]["last"]
@@ -497,6 +501,8 @@ _REQUEST_WORDS = {
     "also", "still", "even", "ever", "very", "too", "really", "pretty", "quite", "say", "talk",
     "talking", "tell", "telling", "said", "says", "hello", "hey", "thanks", "thank",
     "rate", "rates", "rated", "rating", "ratings", "rank", "ranked", "feel", "feelings",
+    "college", "colleges", "schools", "major", "majors", "department", "departments", "program", "programs",
+    "people", "folks",
 }
 
 
@@ -834,19 +840,154 @@ def _fold_question_typos(normalized: str, counts: dict[str, int] | None = None) 
     return " ".join(folded), read_as
 
 
+_STUDENT_NOUNS = {"students", "student", "majors", "major", "grads", "graduates", "undergrads", "undergraduates", "people", "program", "programs"}
+_JOINERS = {"and", "or", "vs", "versus", "&"}
+
+
+def _osa_at_most(left: str, right: str, limit: int) -> bool:
+    """Edit distance with adjacent swaps (kohury -> khoury is one edit), at most limit."""
+    if abs(len(left) - len(right)) > limit:
+        return False
+    rows = [list(range(len(right) + 1))]
+    for i in range(1, len(left) + 1):
+        row = [i] + [0] * len(right)
+        for j in range(1, len(right) + 1):
+            cost = 0 if left[i - 1] == right[j - 1] else 1
+            row[j] = min(row[j - 1] + 1, rows[-1][j] + 1, rows[-1][j - 1] + cost)
+            if i > 1 and j > 1 and left[i - 1] == right[j - 2] and left[i - 2] == right[j - 1]:
+                row[j] = min(row[j], rows[-2][j - 2] + 1)
+        rows.append(row)
+    return rows[-1][-1] <= limit
+
+
+def _alias_words() -> set[str]:
+    words = set()
+    for name, aliases in COLLEGES:
+        for alias in list(aliases) + WEAK_ALIASES.get(name, []):
+            words.update(alias.split())
+    return words
+
+
+def _fold_possessives(normalized: str) -> str:
+    """Khoury's -> khoury: a trailing s on a college word is a possessive, not a new word."""
+    words = _alias_words()
+    return " ".join(
+        token[:-1] if token.endswith("s") and token not in words and token[:-1] in words else token
+        for token in normalized.split()
+    )
+
+
+def _token_matches(token: str, word: str, counts: dict[str, int] | None) -> bool:
+    """Exact, or a near miss of a long alias word that is not itself a common word in the comments."""
+    if token == word:
+        return True
+    if len(word) < 5 or len(token) < 5 or token[0] != word[0] or _known_word(token):
+        return False
+    if (counts or {}).get(token, 0) >= _COMMON_IN_COMMENTS:
+        return False
+    return _osa_at_most(token, word, 1 if len(word) < 8 else 2)
+
+
+def _college_matches(normalized: str, counts: dict[str, int] | None) -> tuple[list[str], set[int], list[dict]]:
+    """Colleges named in the question, the token positions their names cover, and typo readings.
+
+    Longer aliases win (Khoury College of Computer Sciences before College of Science), a
+    weak alias such as "business" needs a student noun after it, and the words of the
+    college's own name next to a match are covered so none of them becomes a topic.
+    """
+    tokens = normalized.split()
+    taken: set[int] = set()
+    found: list[tuple[int, str]] = []
+    read_as: list[dict] = []
+    phrases = []
+    for name, aliases in COLLEGES:
+        phrases += [(alias.split(), name, False) for alias in aliases]
+        phrases += [(alias.split(), name, True) for alias in WEAK_ALIASES.get(name, [])]
+    phrases.sort(key=lambda item: (-len(item[0]), -len(" ".join(item[0]))))
+    for words, name, weak in phrases:
+        size = len(words)
+        for start in range(len(tokens) - size + 1):
+            span = range(start, start + size)
+            if any(index in taken for index in span):
+                continue
+            if not all(_token_matches(tokens[start + k], words[k], counts) for k in range(size)):
+                continue
+            if weak and not _before_student_noun(tokens, start + size):
+                continue
+            for k in range(size):
+                if tokens[start + k] != words[k]:
+                    read_as.append({"from": tokens[start + k], "to": words[k]})
+            taken.update(span)
+            _cover_name(tokens, start, start + size, name, taken)
+            if name not in [item[1] for item in found]:
+                found.append((start, name))
+    found.sort()
+    return [name for _, name in found], taken, read_as
+
+
+def _before_student_noun(tokens: list[str], at: int) -> bool:
+    """True when a student noun follows, directly or after "and law" style group words."""
+    words = _alias_words() | _JOINERS | {"undergraduate", "graduate", "grad", "law"}
+    for index in range(at, min(at + 5, len(tokens))):
+        if tokens[index] in _STUDENT_NOUNS or tokens[index] == "school":
+            return True
+        if tokens[index] not in words:
+            return False
+    return False
+
+
+def _cover_name(tokens: list[str], start: int, end: int, name: str, taken: set[int]) -> None:
+    """Cover the college's own name words on both sides of a match."""
+    own = NAME_WORDS.get(name, set())
+    glue = {"college", "school", "of", "the"}
+
+    def part(index: int) -> bool:
+        if index in taken or not 0 <= index < len(tokens):
+            return False
+        token = tokens[index]
+        if token in own and token not in {"and"}:
+            return True
+        return token in glue and (token in own or token in {"of", "the"})
+
+    right = end
+    while right < len(tokens):
+        if part(right):
+            taken.add(right)
+            right += 1
+        elif tokens[right] == "and" and "and" in own and part(right + 1):
+            taken.add(right)
+            right += 1
+        else:
+            break
+    left = start - 1
+    while left >= 0 and part(left):
+        taken.add(left)
+        left -= 1
+    # A dangling "of" or "the" at either end is not part of the name.
+    for index in (right - 1, left + 1):
+        if index in taken and tokens[index] in {"of", "the", "and"} and not (start <= index < end):
+            taken.discard(index)
+
+
 def _parse(question: str, counts: dict[str, int] | None = None) -> dict:
     normalized, read_as = _fold_question_typos(normalize(_fold_marks(question)), counts)
-    found = []
-    matched_aliases: list[str] = []
-    for name, aliases in COLLEGES:
-        hits = [(at, alias) for alias in aliases if (at := _alias_at(alias, normalized)) is not None]
-        if hits:
-            hits.sort()
-            found.append((hits[0][0], name))
-            matched_aliases.extend(alias for _, alias in hits)
-    found.sort()
-    colleges = [name for _, name in found]
+    normalized = _fold_possessives(normalized)
+    colleges, college_spans, college_typos = _college_matches(normalized, counts)
+    for item in college_typos:
+        if not any(seen["from"] == item["from"] for seen in read_as):
+            read_as.append(item)
+    tokens = normalized.split()
     levels = _levels(normalized)
+    # "Compare business and law students": law set against one college is the law school
+    # college, not the law level crossed with that college (an empty slice).
+    law_college = next((name for name, _ in COLLEGES if "law" in NAME_WORDS.get(name, set())), None)
+    if (
+        levels == ["law"] and len(colleges) == 1 and law_college and law_college not in colleges
+        and re.search(r"\b(?:differ\w*|compare\w*|comparison|versus|vs|and|or)\b", normalized)
+    ):
+        colleges = colleges + [law_college]
+        levels = []
+        college_spans |= {index for index, token in enumerate(tokens) if token == "law"}
     campus_hits = []
     for label, alias in CAMPUSES:
         at = _alias_at(alias, normalized)
@@ -862,8 +1003,6 @@ def _parse(question: str, counts: dict[str, int] | None = None) -> dict:
     campus = campuses[0] if len(campuses) == 1 else ""
     year_from, year_to = _years(normalized)
     consumed = set()
-    for alias in matched_aliases:
-        consumed.update(alias.split())
     for alias in matched_campuses:
         consumed.update(alias.split())
     if matched_campuses:
@@ -876,8 +1015,9 @@ def _parse(question: str, counts: dict[str, int] | None = None) -> dict:
         consumed.add("law")
     residual = [
         token
-        for token in normalized.split()
-        if token not in META_WORDS and token not in FUNCTION and token not in consumed and not token.isdigit() and len(token) > 2
+        for index, token in enumerate(tokens)
+        if index not in college_spans
+        and token not in META_WORDS and token not in FUNCTION and token not in consumed and not token.isdigit() and len(token) > 2
     ]
     return {
         "normalized": normalized,
@@ -889,6 +1029,7 @@ def _parse(question: str, counts: dict[str, int] | None = None) -> dict:
         "year_to": year_to,
         "residual": residual,
         "read_as": read_as,
+        "college_words": [tokens[index] for index in sorted(college_spans)],
     }
 
 
@@ -2334,7 +2475,7 @@ def _apply_profile(profile: dict) -> None:
     """Rebuild every survey-specific table from a newly activated profile."""
     global PROFILE, THEMES, COMPILED, REVIEW, COLLEGES, CAMPUSES, _SHORT, YEAR_FIRST, YEAR_LAST, _YEAR
     global LAW_LEVEL, META_WORDS, REFUSALS, REFUSAL_LINES, _MEASURES, FOLLOWUPS, CAMPUS_CAVEAT
-    global THEME_PHRASES, TYPO_TARGETS, _CAMPUS_NAMES
+    global THEME_PHRASES, TYPO_TARGETS, _CAMPUS_NAMES, WEAK_ALIASES, NAME_WORDS
     PROFILE = profile
     THEMES = [(theme["id"], theme["label"], list(theme["patterns"])) for theme in profile["themes"]]
     COMPILED = [(theme_id, label, [re.compile(pattern) for pattern in patterns]) for theme_id, label, patterns in THEMES]
@@ -2342,6 +2483,8 @@ def _apply_profile(profile: dict) -> None:
     COLLEGES = [(college["name"], list(college["aliases"])) for college in profile["colleges"]]
     CAMPUSES = [(campus["label"], campus["alias"]) for campus in profile["campuses"]]
     _SHORT = {college["name"]: college.get("short") or college["name"] for college in profile["colleges"]}
+    WEAK_ALIASES = {college["name"]: list(college.get("weak_aliases") or []) for college in profile["colleges"]}
+    NAME_WORDS = {college["name"]: set(college.get("name_words") or []) for college in profile["colleges"]}
     YEAR_FIRST = profile["years"]["first"]
     YEAR_LAST = profile["years"]["last"]
     _YEAR = "(" + "|".join(str(year) for year in range(YEAR_FIRST, YEAR_LAST + 1)) + ")"

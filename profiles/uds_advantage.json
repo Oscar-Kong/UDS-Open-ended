@@ -59,7 +59,15 @@
       "aliases": [
         "khoury",
         "computer science",
-        "ccis"
+        "ccis",
+        "khoury college of computer sciences",
+        "khoury college of computer science",
+        "khoury college",
+        "computer sciences",
+        "cs majors",
+        "cs major",
+        "cs students",
+        "cs student"
       ],
       "short": "Khoury",
       "planner_words": [
@@ -67,19 +75,36 @@
         "ccis",
         "computer science",
         "cs"
+      ],
+      "name_words": [
+        "khoury",
+        "college",
+        "of",
+        "computer",
+        "science",
+        "sciences"
       ]
     },
     {
       "name": "College of Engineering",
       "aliases": [
         "college of engineering",
-        "engineering"
+        "engineering",
+        "coe"
       ],
       "short": "Engineering",
       "planner_words": [
         "engineering",
         "engineers",
         "coe"
+      ],
+      "weak_aliases": [
+        "engineers"
+      ],
+      "name_words": [
+        "college",
+        "of",
+        "engineering"
       ]
     },
     {
@@ -87,7 +112,11 @@
       "aliases": [
         "damore",
         "mckim",
-        "business school"
+        "business school",
+        "damore mckim school of business",
+        "damore mckim",
+        "dmsb",
+        "school of business"
       ],
       "short": "D'Amore-McKim",
       "planner_words": [
@@ -95,6 +124,16 @@
         "mckim",
         "business",
         "dmsb"
+      ],
+      "weak_aliases": [
+        "business"
+      ],
+      "name_words": [
+        "damore",
+        "mckim",
+        "school",
+        "of",
+        "business"
       ]
     },
     {
@@ -102,12 +141,26 @@
       "aliases": [
         "bouve",
         "health sciences",
-        "health science"
+        "health science",
+        "bouve college of health sciences",
+        "bouve college"
       ],
       "short": "Bouvé",
       "planner_words": [
         "bouve",
         "health"
+      ],
+      "weak_aliases": [
+        "nursing",
+        "pharmacy"
+      ],
+      "name_words": [
+        "bouve",
+        "college",
+        "of",
+        "health",
+        "sciences",
+        "science"
       ]
     },
     {
@@ -116,12 +169,22 @@
         "cssh",
         "social sciences",
         "social science",
-        "humanities"
+        "humanities",
+        "college of social sciences and humanities"
       ],
       "short": "CSSH",
       "planner_words": [
         "cssh",
         "social",
+        "humanities"
+      ],
+      "name_words": [
+        "college",
+        "of",
+        "social",
+        "sciences",
+        "science",
+        "and",
         "humanities"
       ]
     },
@@ -130,7 +193,11 @@
       "aliases": [
         "camd",
         "arts media",
-        "media and design"
+        "media and design",
+        "college of arts media and design",
+        "arts media and design",
+        "arts and design",
+        "art and design"
       ],
       "short": "CAMD",
       "planner_words": [
@@ -138,29 +205,57 @@
         "arts",
         "media",
         "design"
+      ],
+      "name_words": [
+        "college",
+        "of",
+        "arts",
+        "art",
+        "media",
+        "and",
+        "design"
       ]
     },
     {
       "name": "Coll of Professional Studies",
       "aliases": [
         "professional studies",
-        "cps"
+        "cps",
+        "college of professional studies"
       ],
       "short": "CPS",
       "planner_words": [
         "cps",
         "professional"
+      ],
+      "name_words": [
+        "college",
+        "of",
+        "professional",
+        "studies"
       ]
     },
     {
       "name": "College of Science",
       "aliases": [
-        "college of science"
+        "college of science",
+        "cos",
+        "college of sciences"
       ],
       "short": "Science",
       "planner_words": [
         "science",
         "cos"
+      ],
+      "weak_aliases": [
+        "science",
+        "sciences"
+      ],
+      "name_words": [
+        "college",
+        "of",
+        "science",
+        "sciences"
       ]
     },
     {
@@ -171,6 +266,11 @@
       ],
       "short": "Law",
       "planner_words": [
+        "law"
+      ],
+      "name_words": [
+        "school",
+        "of",
         "law"
       ]
     }
