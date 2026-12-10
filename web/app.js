@@ -150,7 +150,7 @@ async function ask(text, edit = null) {
     }
     currentId = payload.chat_id;
     messages.push({ role: "assistant", content: payload.text });
-    addTurn("assistant", payload.text, payload.quotes || [], payload.accuracy, payload.findings || [], payload.dashboard, payload.model, payload.source, { stream: true, token, dataset: payload.dataset });
+    addTurn("assistant", payload.text, payload.quotes || [], payload.accuracy, payload.findings || [], payload.dashboard, payload.model, payload.source, { stream: true, token, dataset: payload.dataset, notice: payload.notice });
   } catch (error) {
     if (token !== viewToken) return;
     pending.remove();
@@ -293,6 +293,8 @@ function addTurn(role, text, quotes, accuracy, findings, dashboard, modelName, s
   }
   if (role === "assistant") text = (text || "").split("\n\nThe model call failed", 1)[0];
   const stream = Boolean(options && options.stream) && role === "assistant";
+  // Several questions in one message: say that only the first was answered.
+  if (role === "assistant" && options && options.notice) host.append(el("p", "turn-notice", options.notice));
   const bubble = el("div", stream ? "bubble is-streaming" : "bubble", stream ? "" : text);
   if (stream) bubble.setAttribute("aria-busy", "true");
   host.append(bubble);
@@ -1266,7 +1268,7 @@ async function openChat(id) {
   turns.forEach((turn) => {
     messages.push(turn);
     if (turn.role === "user") addTurn("user", turn.content);
-    else addTurn("assistant", turn.content, turn.quotes, turn.accuracy, turn.findings, turn.dashboard, turn.model, turn.source, { dataset: turn.dataset || chat.dataset });
+    else addTurn("assistant", turn.content, turn.quotes, turn.accuracy, turn.findings, turn.dashboard, turn.model, turn.source, { dataset: turn.dataset || chat.dataset, notice: turn.notice });
   });
   if (chat.model) setChatModel(chat.model);
   refreshEditButton();

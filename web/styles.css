@@ -1123,3 +1123,5 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .theme-card .row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 14px; }
 .theme-card label { display: flex; gap: 6px; align-items: center; font-size: 14px; }
 .theme-card label.keywords { display: grid; }
+
+.turn-notice { margin: 0 0 8px; padding: 8px 12px; border-left: 3px solid var(--color-accent); background: #ffffff; font-size: 14px; }

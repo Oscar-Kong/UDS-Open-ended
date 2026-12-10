@@ -160,6 +160,7 @@ def _pair(user_text: str, assistant: dict, model: str, dataset: str, now: str) -
             "accuracy": assistant.get("accuracy"),
             "findings": assistant.get("findings") or [],
             "dashboard": assistant.get("dashboard"),
+            "notice": assistant.get("notice") or "",
             "source": assistant.get("source") or "",
             "model": model,
             "dataset": dataset,

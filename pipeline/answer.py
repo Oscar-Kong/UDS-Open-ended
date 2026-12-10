@@ -107,8 +107,30 @@ FOLLOWUPS = list(PROFILE.get("followups") or [])
 _REWORDED = ("headline", "summary", "paragraphs", "refusal", "note")
 
 
+MULTI_NOTICE = "I answered your first question. Please send the others one at a time."
+
+
+def first_question(text: str) -> str | None:
+    """The first question when a message holds several ("...? ...? ..."), else None.
+
+    Several questions are never merged into one slice. A short tail such as "Why?" is
+    part of the same question.
+    """
+    parts = [part.strip() for part in re.split(r"(?<=\?)\s+", (text or "").strip()) if part.strip()]
+    asked = [part for part in parts if part.endswith("?") and len(re.findall(r"[A-Za-z]+", part)) >= 3]
+    if len(asked) < 2:
+        return None
+    return asked[0]
+
+
 def answer(records: list[Record], question: str, **options) -> dict:
     """Counted answer for one question, in the active profile's own words."""
+    first = first_question(question)
+    if first:
+        payload = answer(records, first, **options)
+        payload["notice"] = MULTI_NOTICE
+        payload["answered_question"] = first
+        return payload
     payload = _answer(records, question, **options)
     if not PROFILE.get("wording"):
         return payload

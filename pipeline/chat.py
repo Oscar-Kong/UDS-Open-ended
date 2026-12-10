@@ -85,7 +85,11 @@ def reply(records: list[Record], message: str, settings: dict) -> dict:
     result = answer(records, message)
     if result.get("error"):
         return {"text": result["error"], "quotes": [], "source": "filter", "accuracy": None}
+    notice = result.get("notice")
+    message = result.get("answered_question") or message
     result, planner = _planned(records, message, settings, result)
+    if notice:
+        result = {**result, "notice": notice, "answered_question": message}
     outcome = _reply(records, message, settings, result)
     if planner:
         outcome["planner"] = planner
@@ -112,6 +116,14 @@ def _planned(records: list[Record], message: str, settings: dict, result: dict) 
 
 
 def _reply(records: list[Record], message: str, settings: dict, result: dict) -> dict:
+    outcome = _reply_one(records, result.get("answered_question") or message, settings, result)
+    if result.get("notice"):
+        # Several questions in one message: only the first was answered, and the reader is told.
+        outcome["notice"] = result["notice"]
+    return outcome
+
+
+def _reply_one(records: list[Record], message: str, settings: dict, result: dict) -> dict:
     findings = _findings(result)
     dashboard = _dashboard(result)
     result = {**result, "findings": findings, "dashboard": dashboard}
