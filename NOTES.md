@@ -56,3 +56,14 @@
 - System prompt forbids adding, averaging, or combining numbers and totalling group counts; comparisons give each group's figure side by side.
 - `split_sentences` no longer splits after "vs.", "e.g.", "i.e.", so a 2-sentence summary with "vs." gets its Brevity note.
 - Test: `no-llm-arithmetic` in check_accuracy.py (faked LLM replies, no network).
+
+## Fix round 2 (from teammate testing)
+- Tests: `tests/round2.py` (run `python -m tests.round2` for the table, `--stress` for the college wording stress test); check_accuracy runs them as fix-round-2 and college-wording-stress. The LLM is faked; no network.
+- Colleges: `_college_matches` reads aliases longest first over whole tokens, covers the college's own name words (profile `name_words`) so "School of Business" or "Computer Sciences" never becomes a topic, matches typos against every alias (swaps allowed, not common comment words), and folds possessives (Khoury's). `weak_aliases` (business, science, nursing, engineers) count only before a student noun ("business and law students"). Law set against one college in a comparison is the law school college.
+- Theme `question_words` (experience, networking, alumni, co-op, internships, reputation, resume, ...) focus the theme and are never a mention search.
+- Several questions in one message: only the first is answered (`answer.first_question`), with notice "I answered your first question. Please send the others one at a time." shown above the answer and saved in history.
+- Checker: `label_problems` fails the Numbers check when a count or percent attached to a reason or a yes/no answer is not that item's own figure (1,268 vs co-op's 704); retry, then counted fallback.
+- Clear-answer base: comparison and breakdown tables have a Clear answers row/column above Yes, yes shares read "N% of clear answers", and the note "Yes % = yes answers ÷ comments that start with a clear yes, no, mixed or unsure answer." "Which college" and "each school" are college breakdowns.
+- Quotations carry `group` and `meta` (level · college · year · #id); comparisons alternate groups; breakdowns show one quotation per group from inside it (checked).
+- A named college the data lacks ("medical school students") refuses: There is no college called "medical school" in this data, so I can't answer for those students.
+- HTTP 403/429 add: This model may not be available on your key's plan; try a Flash model or another connection.
