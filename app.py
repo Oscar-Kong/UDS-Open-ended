@@ -4,7 +4,7 @@ Run from the repo root:
 
     python3 app.py
 
-Then open http://127.0.0.1:8788
+Then open http://127.0.0.1:8787
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ WEB = ROOT / "web"
 DATA = ROOT / "data"
 SETTINGS_PATH = DATA / "model.json"
 HOST = "127.0.0.1"
-PORT = 8788
+PORT = 8787
 
 DEFAULT_SETTINGS = {
     "api_key": "",

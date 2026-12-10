@@ -1,7 +1,7 @@
-# Rules for this project (v2 branch)
-- The approved plan is in docs/v2-plan.md. Read it at the start of every session.
-- Work only on branch v2. Never commit to, push to, or merge into main.
-- Never push to upstream. Only push to origin v2, and only after I say yes.
+# Rules for this project
+- docs/v2-plan.md records what was built in v2 and why. Read it before changing the design.
+- Never commit to, push to, or merge into main directly. Work on a branch and open a pull request.
+- Push only after the person you are working with says yes. Never force push or rebase shared history.
 - Python standard library only for the core app. No new pip packages are required to run it. Optional extras must be behind a setting, and the app must still run without them.
 - Front end stays vanilla HTML/CSS/JS. No frameworks or CDN libraries.
 - Code does all counting. The LLM only writes summaries from the counted packet. Every number the LLM may use must be in the packet so the accuracy checker can verify it.
@@ -10,6 +10,5 @@
 - Never commit survey data a user uploads; uploads live only in data/ (git-ignored).
 - Race and gender stay out of the interface unless a future dataset profile explicitly allows them.
 - After every change run: python pipeline/hard_filter.py and python pipeline/check_accuracy.py. Both must pass. Add new test cases for every new feature.
-- One change at a time. After each change: run tests, show me a short summary and the list of changed files, then make a git commit with a clear message.
-- The app on this branch runs on port 8788.
-- Push to origin v2 after each completed and tested step.
+- One change at a time. After each change: run tests, show a short summary and the list of changed files, then make a git commit with a clear message.
+- The app runs on port 8787.
