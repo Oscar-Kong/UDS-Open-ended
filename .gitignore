@@ -3,9 +3,13 @@
 __pycache__/
 .ipynb_checkpoints/
 data/model.json
+data/connections.json
 data/library.csv
 data/library.json
 data/chats.json
 data/evals.json
 data/models.json
 data/dataset.json
+data/embeddings/
+# Everything under data/ stays on this machine: uploads, profiles, chats, keys.
+data/

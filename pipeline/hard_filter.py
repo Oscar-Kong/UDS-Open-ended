@@ -345,8 +345,12 @@ def _looks_like_mash(token: str) -> bool:
     return not any(ch in "aeiou" for ch in letters)
 
 
-def classify(text: str) -> dict:
-    """Return bucket, normalized text, stance, and a short reason code."""
+def classify(text: str, labels: set[str] | None = None) -> dict:
+    """Return bucket, normalized text, stance, and a short reason code.
+
+    labels: the words that name a reason without explaining it (the profile's
+    short-reason list); the advantage survey's LABELS by default."""
+    labels = LABELS if labels is None else labels
     norm = normalize(text)
     tokens = norm.split() if norm else []
 
@@ -357,8 +361,8 @@ def classify(text: str) -> dict:
     if mash and len(mash) * 2 >= len(tokens):
         return _row(norm, "exclude", "low_letter_quality", None)
 
-    outside = [token for token in tokens if token not in STANCE and token not in LABELS and token not in FUNCTION]
-    has_label = any(token in LABELS for token in tokens)
+    outside = [token for token in tokens if token not in STANCE and token not in labels and token not in FUNCTION]
+    has_label = any(token in labels for token in tokens)
     has_stance = any(token in STANCE for token in tokens)
 
     # One unfamiliar word is still a label or a hedge, not an explanation.

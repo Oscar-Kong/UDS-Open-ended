@@ -12,6 +12,8 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -20,8 +22,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from pipeline.chat import chat_title, reply
-from pipeline.corpus import DATA_PATH, QUESTION, load, load_reader
+from pipeline import embeddings, mapping, profiles, themes, uploads
+from pipeline.chat import _ask, chat_title, failure_reason, reply
+from pipeline.corpus import DATA_PATH, load, load_reader, load_rows, survey_question
 from pipeline.datasets import UPLOAD_ID, Datasets
 from pipeline.datasets import public as public_dataset
 from pipeline.evaluate import FILTERED, REFERENCE, EvalStore, run_sample, scenario_by_id, scenarios
@@ -65,6 +68,64 @@ def _upload_name() -> str:
 DATASETS = Datasets(DATASET_DIRS, LIBRARY_PATH, _upload_name)
 
 
+SURVEY_PREFIX = "survey:"
+
+
+def survey_records(profile: dict):
+    """Records for an uploaded survey: only its mapped columns, read through its own profile."""
+    _, columns, rows = uploads.open_upload(str(profile.get("upload") or ""))
+    kept = mapping.loaded_rows(profile, rows)
+    wanted = {names[0] for names in profile["columns"].values() if names}
+    return load_rows([column for column in columns if column.lower().strip() in wanted], kept, profile)
+
+
+def saved_surveys() -> list[dict]:
+    """Uploaded surveys that have a saved profile, as dataset entries."""
+    found = []
+    for item in profiles.available():
+        if item["built_in"]:
+            continue
+        try:
+            profile = profiles.load(item["id"])
+        except profiles.ProfileError:
+            continue
+        if not profile.get("upload"):
+            continue
+        try:
+            meta = json.loads((uploads.UPLOADS_DIR / profile["upload"] / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        found.append({"id": SURVEY_PREFIX + profile["id"], "name": profile["name"], "comments": meta.get("rows", 0), "survey": True})
+    return found
+
+
+def survey_uploads() -> set[str]:
+    """Upload ids that a saved survey profile still uses."""
+    used = set()
+    for item in profiles.available():
+        if item["built_in"]:
+            continue
+        try:
+            upload_id = profiles.load(item["id"]).get("upload")
+        except profiles.ProfileError:
+            continue
+        if upload_id:
+            used.add(str(upload_id))
+    return used
+
+
+def cancel_upload(upload_id: str) -> dict:
+    """The mapping screen was cancelled: drop that upload unless a saved survey uses it."""
+    if upload_id in survey_uploads():
+        return {"deleted": False}
+    return {"deleted": uploads.delete(upload_id)}
+
+
+def _default_profile() -> None:
+    if profiles.active()["id"] != profiles.DEFAULT_ID:
+        profiles.activate(profiles.load(profiles.DEFAULT_ID))
+
+
 class Library:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -77,6 +138,15 @@ class Library:
                 chosen = ""
         elif LIBRARY_PATH.is_file() and LIBRARY_META.is_file():
             chosen = UPLOAD_ID
+        if chosen.startswith(SURVEY_PREFIX):
+            try:
+                profile = profiles.load(chosen[len(SURVEY_PREFIX):])
+                records = survey_records(profile)
+                profiles.activate(profile)
+                self.id, self.name, self.records = chosen, profile["name"], records
+                return
+            except (OSError, ValueError):
+                chosen = ""
         item = DATASETS.find(chosen) if chosen else None
         try:
             records = load(item["path"]) if item else None
@@ -98,8 +168,11 @@ class Library:
             return self.id
 
     def switch(self, dataset_id: str) -> dict:
+        if dataset_id.startswith(SURVEY_PREFIX):
+            return self.use_survey(profiles.load(dataset_id[len(SURVEY_PREFIX):]))
         with self._switch:
             item = DATASETS.find(dataset_id)
+            _default_profile()
             if item is None:
                 raise ValueError("That dataset is not in the project folder.")
             records = load(item["path"])
@@ -111,6 +184,7 @@ class Library:
         return status(item["name"], records)
 
     def replace(self, name: str, text: str) -> dict:
+        _default_profile()
         reader = csv.DictReader(io.StringIO(text))
         records = load_reader(reader)
         with self._switch:
@@ -124,15 +198,32 @@ class Library:
                 self.records = records
         return status(name, records)
 
+    def use_survey(self, profile: dict) -> dict:
+        """Make an uploaded survey (its profile and records) the one the chat answers from."""
+        with self._switch:
+            records = survey_records(profile)
+            profiles.activate(profile)
+            self._remember(SURVEY_PREFIX + profile["id"])
+            with self._lock:
+                self.id = SURVEY_PREFIX + profile["id"]
+                self.name = profile["name"]
+                self.records = records
+        return status(profile["name"], records)
+
     def _remember(self, dataset_id: str) -> None:
         DATA.mkdir(exist_ok=True)
         DATASET_CHOICE.write_text(json.dumps({"id": dataset_id}), encoding="utf-8")
 
 
 def datasets_payload() -> dict:
-    return {"current": LIBRARY.current(), "datasets": [public_dataset(item) for item in DATASETS.scan()]}
+    return {
+        "current": LIBRARY.current(),
+        "datasets": [public_dataset(item) for item in DATASETS.scan()] + saved_surveys(),
+    }
 
 
+# Uploads left behind (cancelled or abandoned mapping screens) go after a day.
+uploads.prune(survey_uploads())
 LIBRARY = Library()
 CHATS = ChatLog(DATA / "chats.json")
 EVALS = EvalStore(DATA / "evals.json")
@@ -152,77 +243,252 @@ def load_env(path: Path) -> dict[str, str]:
 
 
 ENV_KEY_NAMES = ("LLM_API_KEY", "DASH_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_API_KEY")
+CONNECTIONS_PATH = DATA / "connections.json"
 
 
-def load_settings() -> dict:
+def model_used(settings: dict, requested: str = "") -> str:
+    """The model that answers: none when no key is set, since the counts are shown instead."""
+    if not (settings.get("api_key") or "").strip():
+        return ""
+    return settings.get("model") or requested or ""
+
+
+def _env_embeddings() -> str:
+    """EMBEDDINGS=off (default) or local. Local re-ranks quotations only, and only if installed."""
+    env = load_env(ROOT / ".env")
+    mode = env.get("EMBEDDINGS") or os.environ.get("EMBEDDINGS") or "off"
+    model = env.get("EMBEDDINGS_MODEL") or os.environ.get("EMBEDDINGS_MODEL")
+    embeddings.configure(mode, cache_dir=DATA / "embeddings", model=model)
+    return embeddings.status()
+
+
+def _env_theme_naming() -> str:
+    """THEME_NAMING=off (default) or llm: the LLM may suggest a theme name from at most 8 quotes."""
+    env = load_env(ROOT / ".env")
+    mode = (env.get("THEME_NAMING") or os.environ.get("THEME_NAMING") or "off").strip().lower()
+    return "llm" if mode == "llm" else "off"
+
+
+def _env_planner() -> str:
+    env = load_env(ROOT / ".env")
+    return (env.get("LLM_PLANNER") or DEFAULT_SETTINGS["planner"]).strip().lower()
+
+
+def _legacy_settings() -> dict:
+    """The old single setting: .env, then data/model.json. Used once to seed Default."""
     settings = dict(DEFAULT_SETTINGS)
     env = load_env(ROOT / ".env")
     key = next((env[name] for name in ENV_KEY_NAMES if env.get(name)), "")
     if key:
         settings["api_key"] = key
         settings["base_url"] = (
-            env.get("LLM_BASE_URL")
-            or env.get("ANTHROPIC_BASE_URL")
-            or "https://api-llm.dashlab.studio/v1"
+            env.get("LLM_BASE_URL") or env.get("ANTHROPIC_BASE_URL") or "https://api-llm.dashlab.studio/v1"
         ).rstrip("/")
         settings["model"] = env.get("LLM_MODEL") or env.get("ANTHROPIC_MODEL") or "gemma4:31b"
-    if env.get("LLM_PLANNER"):
-        settings["planner"] = env["LLM_PLANNER"].strip().lower()
     if SETTINGS_PATH.is_file():
-        stored = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        try:
+            stored = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            stored = {}
         settings.update({key: stored.get(key, settings[key]) for key in settings})
     return settings
 
 
+def is_local_endpoint(base: str) -> bool:
+    host = urlparse(base or "").hostname or ""
+    return host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+
+
+def _new_connection_id(name: str, taken: set) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", (name or "connection").lower()).strip("-") or "connection"
+    candidate = base
+    suffix = 2
+    while candidate in taken:
+        candidate = f"{base}-{suffix}"
+        suffix += 1
+    return candidate
+
+
+def _public_connection(conn: dict, in_use: bool) -> dict:
+    key = conn.get("api_key") or ""
+    base = conn.get("base_url") or ""
+    return {
+        "id": conn["id"],
+        "name": conn.get("name") or conn["id"],
+        "base_url": base,
+        "model": conn.get("model") or "",
+        "hint": key[-4:] if len(key) >= 12 else "",
+        "has_key": bool(key),
+        "location": "local" if is_local_endpoint(base) else "remote",
+        "in_use": in_use,
+    }
+
+
+class Connections:
+    """Named LLM connections (endpoint, model, key), stored in data/ and git-ignored."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._lock = threading.RLock()
+
+    def _read(self) -> dict | None:
+        if not self.path.is_file():
+            return None
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        conns = data.get("connections")
+        if not isinstance(conns, list) or not conns:
+            return None
+        return data
+
+    def _write(self, data: dict) -> None:
+        DATA.mkdir(exist_ok=True)
+        self.path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _ensure(self) -> dict:
+        data = self._read()
+        if data is None:
+            legacy = _legacy_settings()
+            data = {
+                "active": "default",
+                "connections": [
+                    {
+                        "id": "default",
+                        "name": "Default",
+                        "base_url": legacy["base_url"],
+                        "model": legacy["model"],
+                        "api_key": legacy["api_key"],
+                    }
+                ],
+            }
+            self._write(data)
+        if not any(conn.get("id") == data.get("active") for conn in data["connections"]):
+            data["active"] = data["connections"][0]["id"]
+        return data
+
+    def active(self) -> dict:
+        with self._lock:
+            data = self._ensure()
+            active_id = data["active"]
+            return next((dict(conn) for conn in data["connections"] if conn["id"] == active_id), dict(data["connections"][0]))
+
+    def public(self) -> dict:
+        with self._lock:
+            data = self._ensure()
+            return {
+                "active": data["active"],
+                "connections": [_public_connection(conn, conn["id"] == data["active"]) for conn in data["connections"]],
+            }
+
+    def add(self, name: str, base_url: str, model: str, api_key: str) -> dict:
+        name = (name or "").strip() or "Connection"
+        base_url = (base_url or "").strip().rstrip("/")
+        model = (model or "").strip()
+        if not base_url:
+            raise ValueError("A connection needs an endpoint.")
+        with self._lock:
+            data = self._ensure()
+            cid = _new_connection_id(name, {conn["id"] for conn in data["connections"]})
+            data["connections"].append(
+                {"id": cid, "name": name, "base_url": base_url, "model": model, "api_key": (api_key or "").strip()}
+            )
+            data["active"] = cid
+            self._write(data)
+            return self.public()
+
+    def edit(self, cid: str, **fields) -> dict:
+        with self._lock:
+            data = self._ensure()
+            conn = next((conn for conn in data["connections"] if conn["id"] == cid), None)
+            if conn is None:
+                raise ValueError("That connection is not saved.")
+            if fields.get("name"):
+                conn["name"] = str(fields["name"]).strip()
+            if fields.get("base_url"):
+                conn["base_url"] = str(fields["base_url"]).strip().rstrip("/")
+            if fields.get("model"):
+                conn["model"] = str(fields["model"]).strip()
+            if fields.get("clear_key"):
+                conn["api_key"] = ""
+            elif str(fields.get("api_key") or "").strip():
+                conn["api_key"] = str(fields["api_key"]).strip()
+            self._write(data)
+            return self.public()
+
+    def delete(self, cid: str) -> dict:
+        with self._lock:
+            data = self._ensure()
+            if len(data["connections"]) <= 1:
+                raise ValueError("Keep at least one connection.")
+            data["connections"] = [conn for conn in data["connections"] if conn["id"] != cid]
+            if data["active"] == cid:
+                data["active"] = data["connections"][0]["id"]
+            self._write(data)
+            return self.public()
+
+    def activate(self, cid: str) -> dict:
+        with self._lock:
+            data = self._ensure()
+            if not any(conn["id"] == cid for conn in data["connections"]):
+                raise ValueError("That connection is not saved.")
+            data["active"] = cid
+            self._write(data)
+            return self.public()
+
+
+CONNECTIONS = Connections(CONNECTIONS_PATH)
+
+
+def load_settings() -> dict:
+    conn = CONNECTIONS.active()
+    return {
+        "api_key": conn.get("api_key") or "",
+        "base_url": (conn.get("base_url") or DEFAULT_SETTINGS["base_url"]).rstrip("/"),
+        "model": conn.get("model") or DEFAULT_SETTINGS["model"],
+        "planner": _env_planner(),
+        "embeddings": _env_embeddings(),
+        "theme_naming": _env_theme_naming(),
+    }
+
+
 def save_settings(incoming: dict) -> dict:
-    current = load_settings()
-    if incoming.get("clear_key"):
-        current["api_key"] = ""
-    elif str(incoming.get("api_key") or "").strip():
-        current["api_key"] = str(incoming["api_key"]).strip()
-    if incoming.get("base_url"):
-        current["base_url"] = str(incoming["base_url"]).strip().rstrip("/")
-    if incoming.get("model"):
-        current["model"] = str(incoming["model"]).strip()
-    DATA.mkdir(exist_ok=True)
-    stored = {key: value for key, value in current.items() if key != "planner"}
-    SETTINGS_PATH.write_text(json.dumps(stored), encoding="utf-8")
-    return public_settings(current)
+    """Back-compatible: edit the active connection (used by the model menu and the LLM form)."""
+    active = CONNECTIONS.active()
+    CONNECTIONS.edit(
+        active["id"],
+        name=incoming.get("name"),
+        base_url=incoming.get("base_url"),
+        model=incoming.get("model"),
+        api_key=incoming.get("api_key"),
+        clear_key=incoming.get("clear_key"),
+    )
+    return public_settings()
 
 
 def public_settings(settings: dict | None = None) -> dict:
     settings = settings or load_settings()
+    conns = CONNECTIONS.public()
+    active = next((conn for conn in conns["connections"] if conn["in_use"]), None)
+    keys = [
+        {"name": conn["name"], "source": "connection", "hint": conn["hint"], "in_use": conn["in_use"]}
+        for conn in conns["connections"]
+        if conn["has_key"]
+    ]
     return {
         "has_key": bool(settings.get("api_key")),
         "base_url": settings.get("base_url") or DEFAULT_SETTINGS["base_url"],
         "model": settings.get("model") or DEFAULT_SETTINGS["model"],
         "planner": settings.get("planner") or DEFAULT_SETTINGS["planner"],
-        "keys": key_inventory(settings.get("api_key") or ""),
+        "embeddings": settings.get("embeddings") or "off",
+        "theme_naming": settings.get("theme_naming") or "off",
+        "keys": keys,
+        "connection": active["name"] if active else "",
+        "location": active["location"] if active else "",
     }
-
-
-def key_inventory(active: str) -> list[dict]:
-    """Where keys are stored. Never returns a key, only its last four characters."""
-    found = []
-    stored = {}
-    if SETTINGS_PATH.is_file():
-        stored = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
-    if stored.get("api_key"):
-        found.append(("api_key", "data/model.json", stored["api_key"]))
-    env = load_env(ROOT / ".env")
-    found += [(name, ".env", env[name]) for name in ENV_KEY_NAMES if env.get(name)]
-    rows = []
-    in_use = False
-    for name, source, value in found:
-        current = bool(active) and value == active and not in_use
-        in_use = in_use or current
-        rows.append({
-            "name": name,
-            "source": source,
-            "hint": value[-4:] if len(value) >= 12 else "",
-            "in_use": current,
-        })
-    return rows
 
 
 def list_models(settings: dict) -> dict:
@@ -356,12 +622,143 @@ def status(name: str, records) -> dict:
             break
     return {
         "name": name,
-        "question": QUESTION,
+        "question": survey_question(),
         "n": len(records),
         "buckets": {bucket: counts[bucket] for bucket in BUCKET_LABELS},
         "bucket_labels": BUCKET_LABELS,
         "preview": preview,
         "model": public_settings(),
+        "profile": public_profile(),
+    }
+
+
+QUESTION_TYPE_LABELS = {
+    "yes_no_explain": "Yes/no + explain",
+    "open": "Open question",
+    "rating_explain": "Rating + explain",
+}
+
+
+def create_survey(body: dict) -> dict:
+    """Confirm a column mapping: build and save the profile, then answer from it."""
+    upload_id = str(body.get("upload") or "")
+    meta, columns, rows = uploads.open_upload(upload_id)
+    choices = {str(key): str(value) for key, value in dict(body.get("choices") or {}).items()}
+    profile = mapping.build_profile(
+        upload=meta,
+        columns=columns,
+        rows=rows,
+        choices=choices,
+        name=str(body.get("name") or ""),
+        survey_question=str(body.get("survey_question") or ""),
+        question_type=str(body.get("question_type") or ""),
+    )
+    mapping.save_profile(profile)
+    library = LIBRARY.use_survey(profile)
+    return {**datasets_payload(), "library": library}
+
+
+def delete_survey(dataset_id: str) -> dict:
+    """Remove an uploaded survey's profile and, when nothing else uses it, its upload."""
+    profile_id = dataset_id[len(SURVEY_PREFIX):] if dataset_id.startswith(SURVEY_PREFIX) else dataset_id
+    path = profiles.path_for(profile_id, profiles.SAVED_DIR)
+    try:
+        profile = profiles.load_file(path)
+    except profiles.ProfileError:
+        raise ValueError("That survey is not saved on this machine.") from None
+    path.unlink()
+    upload_id = str(profile.get("upload") or "")
+    still_used = any(
+        profiles.load(item["id"]).get("upload") == upload_id for item in profiles.available() if not item["built_in"]
+    )
+    if upload_id and not still_used:
+        folder = uploads.UPLOADS_DIR / uploads._safe_id(upload_id)
+        for child in folder.glob("*"):
+            child.unlink()
+        folder.rmdir()
+    library = None
+    if LIBRARY.current() == SURVEY_PREFIX + profile_id:
+        library = LIBRARY.switch(DEFAULT_DATASET)
+    return {**datasets_payload(), "library": library}
+
+
+def _survey_profile() -> dict:
+    profile = profiles.active()
+    if not LIBRARY.current().startswith(SURVEY_PREFIX) or profile["id"] == profiles.DEFAULT_ID:
+        raise ValueError("Themes are set in the Library for an uploaded survey. The advantage survey's themes are built in.")
+    return profile
+
+
+def themes_payload(refresh: bool = False) -> dict:
+    """The theme builder screen: candidates with counts and quotes, the approved themes, and naming."""
+    profile = _survey_profile()
+    _, records = LIBRARY.snapshot()
+    candidates = profile.get("theme_candidates")
+    if refresh or not candidates:
+        approved = {theme["id"] for theme in profile.get("themes") or []}
+        candidates = [item for item in themes.propose(records, profile) if item["id"] not in approved]
+        candidates = [
+            {**theme_item, "status": "approved", "count": themes.count(records, theme_item["keywords"])[0],
+             "quotes": themes.sample_quotes(themes.count(records, theme_item["keywords"])[1])}
+            for theme_item in (
+                {"id": theme["id"], "label": theme["label"], "keywords": theme.get("keywords") or []}
+                for theme in profile.get("themes") or []
+            )
+        ] + candidates
+    settings = load_settings()
+    naming = settings.get("theme_naming") == "llm" and bool(settings.get("api_key"))
+    return {
+        "profile": profile["id"],
+        "candidates": candidates,
+        "approved": [theme["label"] for theme in profile.get("themes") or []],
+        "naming": {"on": naming, "setting": settings.get("theme_naming"), "connection": public_settings(settings).get("connection") or "",
+                   "model": model_used(settings), "max_quotes": themes.MAX_NAMING_QUOTES},
+    }
+
+
+def save_themes(decisions: list) -> dict:
+    profile = _survey_profile()
+    _, records = LIBRARY.snapshot()
+    updated = themes.apply_decisions(profile, list(decisions or []), records)
+    mapping.save_profile(updated)
+    profiles.activate(updated)
+    name, records = LIBRARY.snapshot()
+    return {**themes_payload(), "library": status(name, records)}
+
+
+def name_theme(body: dict) -> dict:
+    profile = _survey_profile()
+    settings = load_settings()
+    if settings.get("theme_naming") != "llm":
+        raise ValueError("LLM theme names are off. Set THEME_NAMING=llm in .env to turn them on.")
+    if not settings.get("api_key"):
+        raise ValueError("No LLM connection with a key is active, so no name can be suggested.")
+    _, records = LIBRARY.snapshot()
+    candidate = {"keywords": [str(word) for word in body.get("keywords") or []]}
+
+    def ask(system: str, user: str) -> str:
+        return _ask(system, user, settings, max_tokens=24, timeout=30)
+
+    result = themes.llm_name(candidate, records, ask)
+    return {**result, "connection": public_settings(settings).get("connection") or "", "model": model_used(settings),
+            "profile": profile["id"]}
+
+
+def public_profile() -> dict:
+    """What the page shows from the active profile: names, samples, placeholder."""
+    profile = profiles.active()
+    return {
+        "id": profile["id"],
+        "name": profile["name"],
+        "question_type": profile["question_type"],
+        "question_type_label": QUESTION_TYPE_LABELS.get(profile["question_type"], ""),
+        "survey_question": profile["survey_question"],
+        "built_in": profile["id"] == profiles.DEFAULT_ID,
+        "groups": profile.get("group_names") or {},
+        "not_loaded": profile.get("sensitive_columns") or [],
+        "placeholder": profile.get("placeholder") or "Ask about the comments",
+        "greeting": f"Ask what the {profile.get('topic') or 'survey'} comments say.",
+        "sample_questions": profile.get("sample_questions") or [],
     }
 
 
@@ -381,6 +778,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/settings":
             self._json(public_settings())
+            return
+        if path == "/api/themes":
+            try:
+                self._json(themes_payload())
+            except ValueError as exc:
+                self._json({"error": str(exc)}, 400)
+            return
+        if path == "/api/connections":
+            self._json(CONNECTIONS.public())
             return
         if path == "/api/models":
             self._json(list_models(load_settings()))
@@ -416,6 +822,10 @@ class Handler(BaseHTTPRequestHandler):
                         {"name": "slice", "label": "Slice", "detail": "An insufficient slice is refused, and a supported slice is not."},
                     ],
                     "scenarios": scenarios(),
+                    "scenarios_note": "" if scenarios() else (
+                        "The evaluation questions are written for the UDS advantage survey. "
+                        "Switch to it in the chat's Data menu to run them."
+                    ),
                     "runs": EVALS.list_public(),
                 }
             )
@@ -423,14 +833,18 @@ class Handler(BaseHTTPRequestHandler):
         self._file(path)
 
     def do_POST(self) -> None:  # noqa: N802
-        path = urlparse(self.path).path
+        parsed_url = urlparse(self.path)
+        path = parsed_url.path
         length = int(self.headers.get("Content-Length", "0") or 0)
+        if path == "/api/upload":
+            self._upload(length, parse_qs(parsed_url.query))
+            return
         if length > 20_000_000:
             self._json({"error": "That file is too large."}, 400)
             return
         try:
             body = json.loads(self.rfile.read(length) or b"{}")
-        except json.JSONDecodeError:
+        except ValueError:
             self._json({"error": "Send JSON."}, 400)
             return
         if path == "/api/chat":
@@ -445,16 +859,40 @@ class Handler(BaseHTTPRequestHandler):
                 settings = load_settings()
             elif model:
                 settings = {**settings, "model": model}
+            chat_id = str(body.get("chat_id") or "").strip() or None
+            replace_last = body.get("replace_last") is True
+            if replace_last:
+                # Editing: only the last question of a chat that exists. Checked before the
+                # answer is worked out, and again under the lock when it is saved.
+                problem = CHATS.last_turn(chat_id) if chat_id else "missing"
+                if problem == "missing":
+                    self._json({"error": "That chat no longer exists, so its question cannot be edited."}, 404)
+                    return
+                if problem:
+                    self._json({"error": "This chat has no question to edit."}, 400)
+                    return
             dataset, records = LIBRARY.snapshot()
             outcome = reply(records, message, settings)
-            chat_id = str(body.get("chat_id") or "").strip() or None
-            saved = CHATS.append_turn(chat_id, message, outcome, settings.get("model") or model, dataset)
-            if len(saved.get("messages") or []) == 2:
+            # The model saved and shown is the one that was used: none without a key.
+            used_model = model_used(settings, model)
+            if replace_last:
+                try:
+                    saved = CHATS.replace_last(chat_id, message, outcome, used_model, dataset)
+                except LookupError as exc:
+                    self._json({"error": str(exc)}, 404)
+                    return
+                except ValueError as exc:
+                    self._json({"error": str(exc)}, 400)
+                    return
+            else:
+                saved = CHATS.append_turn(chat_id, message, outcome, used_model, dataset)
+            # A one-turn chat gets a model title, unless an edit kept a title the model wrote.
+            if len(saved.get("messages") or []) == 2 and saved.get("title_source") != "model":
 
                 def _title_later(chat_id: str, question: str, answer: str, call: dict) -> None:
                     title = chat_title(question, answer, call)
                     if title:
-                        CHATS.set_title(chat_id, title)
+                        CHATS.set_title(chat_id, title, question)
 
                 threading.Thread(
                     target=_title_later,
@@ -464,9 +902,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json({
                 **outcome,
                 "chat_id": saved["id"],
-                "model": settings.get("model") or model,
+                "model": used_model,
                 "title": saved.get("title") or "",
                 "dataset": dataset,
+                "replaced": replace_last,
             })
             return
         if path == "/api/chats":
@@ -482,6 +921,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/evals":
             action = str(body.get("action") or "")
             if action == "start":
+                if not scenarios():
+                    self._json({"error": "This survey has no evaluation questions. Switch to the UDS advantage survey to run them."}, 400)
+                    return
                 chosen = _clean_models(body.get("models"))
                 if isinstance(chosen, str):
                     self._json({"error": chosen}, 400)
@@ -546,10 +988,93 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json({**datasets_payload(), "library": library})
             return
+        if path == "/api/themes":
+            action = str(body.get("action") or "")
+            try:
+                if action == "suggest":
+                    self._json(themes_payload(refresh=True))
+                elif action == "preview":
+                    _, records = LIBRARY.snapshot()
+                    total, hits = themes.count(records, [str(word) for word in body.get("keywords") or []])
+                    self._json({"count": total, "quotes": themes.sample_quotes(hits)})
+                elif action == "save":
+                    self._json(save_themes(body.get("decisions") or []))
+                elif action == "name":
+                    self._json(name_theme(body))
+                else:
+                    self._json({"error": "Unknown theme action."}, 400)
+            except Exception as exc:  # noqa: BLE001 — plain message to the screen
+                message = str(exc) if isinstance(exc, ValueError) else failure_reason(exc, load_settings())
+                self._json({"error": message}, 400)
+            return
+        if path == "/api/survey":
+            action = str(body.get("action") or "create")
+            try:
+                if action == "create":
+                    self._json(create_survey(body))
+                elif action == "delete":
+                    self._json(delete_survey(str(body.get("id") or "")))
+                elif action == "cancel":
+                    self._json(cancel_upload(str(body.get("upload") or "")))
+                else:
+                    self._json({"error": "Unknown survey action."}, 400)
+            except (OSError, ValueError) as exc:
+                self._json({"error": str(exc)}, 400)
+            return
         if path == "/api/settings":
             self._json(save_settings(body))
             return
+        if path == "/api/connections":
+            action = str(body.get("action") or "")
+            try:
+                if action == "add":
+                    result = CONNECTIONS.add(
+                        str(body.get("name") or ""),
+                        str(body.get("base_url") or ""),
+                        str(body.get("model") or ""),
+                        str(body.get("api_key") or ""),
+                    )
+                elif action == "edit":
+                    result = CONNECTIONS.edit(
+                        str(body.get("id") or ""),
+                        name=body.get("name"),
+                        base_url=body.get("base_url"),
+                        model=body.get("model"),
+                        api_key=body.get("api_key"),
+                        clear_key=body.get("clear_key"),
+                    )
+                elif action == "delete":
+                    result = CONNECTIONS.delete(str(body.get("id") or ""))
+                elif action == "activate":
+                    result = CONNECTIONS.activate(str(body.get("id") or ""))
+                else:
+                    self._json({"error": "Not found"}, 404)
+                    return
+            except ValueError as exc:
+                self._json({"error": str(exc)}, 400)
+                return
+            self._json(result)
+            return
         self._json({"error": "Not found"}, 404)
+
+    def _upload(self, length: int, query: dict) -> None:
+        """A raw CSV or XLSX body (?name=file.xlsx), stored under data/uploads/<id>/."""
+        name = Path((query.get("name") or [""])[0]).name
+        try:
+            uploads.check_size(length)
+        except uploads.UploadError as exc:
+            self.close_connection = True
+            self._json({"error": str(exc)}, 413)
+            return
+        data = self.rfile.read(length) if length else b""
+        try:
+            saved = uploads.save(name, data)
+        except uploads.UploadError as exc:
+            self._json({"error": str(exc)}, 400)
+            return
+        columns, rows = saved.pop("table")
+        self._json({**saved, "mapping": mapping.propose(columns, rows), "roles": mapping.ROLES,
+                    "question_types": QUESTION_TYPE_LABELS})
 
     def _file(self, path: str) -> None:
         relative = "index.html" if path in {"", "/"} else path.split("?", 1)[0].lstrip("/")
@@ -586,6 +1111,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    _env_embeddings()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     name, records = LIBRARY.snapshot()
     print(f"Library: {name} ({len(records):,} comments)")
