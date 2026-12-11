@@ -37,6 +37,23 @@ COLLEGES = [(college["name"], list(college["aliases"])) for college in PROFILE["
 
 CAMPUSES = [(campus["label"], campus["alias"]) for campus in PROFILE["campuses"]]
 
+
+def _group_only_table(profile: dict) -> dict[str, tuple[str, ...]]:
+    """Single words that name a college only when the question uses them as the group."""
+    table = {}
+    for college in profile.get("colleges") or []:
+        words = college.get("group_only") or ()
+        if isinstance(words, str):
+            words = [words]
+        if words:
+            table[college["name"]] = tuple(words)
+    return table
+
+
+# "business" and "science" are colleges in "business students" or "science and
+# engineering", and topics in "about business". The names live in the profile.
+GROUP_ONLY = _group_only_table(PROFILE)
+
 _SHORT = {college["name"]: college.get("short") or college["name"] for college in PROFILE["colleges"]}
 
 YEAR_FIRST = PROFILE["years"]["first"]
@@ -164,13 +181,22 @@ def _answer(
     if special is not None:
         return _finish(special, text, parsed, plan)
 
-    by = _breakdown_by(parsed["normalized"])
+    rules_shape = _ask_shape(parsed["normalized"])
+    shape = dict(rules_shape)
+    if plan and plan.get("breakdown") and not shape.get("kind"):
+        shape = _shape_from_plan(plan)
+    by = shape.get("by") or _breakdown_by(parsed["normalized"])
     plan_refusal = (plan or {}).get("refuse")
+    # A shape read from the question itself is not overturned by a planner refusal.
+    allowed = bool(rules_shape.get("kind")) or plan_refusal in (None, "needs_two_groups")
+    if shape.get("kind") == "rank_count" and by and not _outside_years(text) and unmeasured(parsed["normalized"]) is None and allowed:
+        payload = _count_breakdown(records, by, spec, text, "yes_no_explain")
+        return _finish(payload, text, parsed, plan)
     if (
         by
         and not _outside_years(text)
         and unmeasured(parsed["normalized"]) is None
-        and plan_refusal in (None, "needs_two_groups")
+        and allowed
     ):
         if qtype != "yes_no_explain":
             return _finish(_count_breakdown(records, by, spec, text, qtype), text, parsed, plan)
@@ -497,6 +523,8 @@ _REQUEST_WORDS = {
     "also", "still", "even", "ever", "very", "too", "really", "pretty", "quite", "say", "talk",
     "talking", "tell", "telling", "said", "says", "hello", "hey", "thanks", "thank",
     "rate", "rates", "rated", "rating", "ratings", "rank", "ranked", "feel", "feelings",
+    "most", "fewest", "highest", "lowest", "least", "which", "answered",
+    "response", "responses", "comment", "comments", "reply", "replies",
 }
 
 
@@ -641,12 +669,17 @@ def _slice_label(
     return label or "All respondents"
 
 
+def _prepared_alias(alias: str) -> str:
+    """An alias in the same form as a normalized question, so d'amore and Bouvé match."""
+    return normalize(_fold_marks(alias))
+
+
 def _alias_at(alias: str, normalized: str) -> int | None:
-    """Where a college or campus alias occurs, or None. Short aliases are whole words."""
-    if " " in alias:
-        at = normalized.find(alias)
-        return at if at >= 0 else None
-    match = re.search(rf"\b{re.escape(alias)}\b", normalized)
+    """Where a college or campus alias occurs, or None. A phrase has to match as a whole."""
+    prepared = _prepared_alias(alias)
+    if not prepared:
+        return None
+    match = re.search(rf"(?<![a-z0-9]){re.escape(prepared)}(?![a-z0-9])", normalized)
     return match.start() if match else None
 
 
@@ -739,10 +772,11 @@ def _typo_targets() -> set[str]:
     words |= {noun for nouns in _BREAKDOWN_NOUNS.values() for noun in nouns}
     for _, aliases in COLLEGES:
         for alias in aliases:
-            words.update(alias.split())
+            words.update(_prepared_alias(alias).split())
     for _, alias in CAMPUSES:
         words.update(alias.split())
     words |= {word for word in META_WORDS if len(word) >= 5}
+    words |= {"response", "responses", "comment", "comments", "answered", "fewest", "highest", "lowest"}
     return {word for word in words if len(word) >= 4}
 
 
@@ -784,7 +818,12 @@ def _known_word(token: str) -> bool:
 
 
 def _correction(token: str, counts: dict[str, int] | None) -> str | None:
-    """The word a misspelled question word was meant to be, or None to leave it alone."""
+    """The word a misspelled question word was meant to be, or None to leave it alone.
+
+    A listed college alias is a known word, so it is not rewritten. A spelling
+    that shows up often in the comments is left alone too. The alias list still
+    matches either one; edit distance is not the only way a college is named.
+    """
     if len(token) < 5 or any(character.isdigit() for character in token) or _known_word(token):
         return None
     seen = (counts or {}).get(token, 0)
@@ -834,18 +873,183 @@ def _fold_question_typos(normalized: str, counts: dict[str, int] | None = None) 
     return " ".join(folded), read_as
 
 
-def _parse(question: str, counts: dict[str, int] | None = None) -> dict:
-    normalized, read_as = _fold_question_typos(normalize(_fold_marks(question)), counts)
-    found = []
-    matched_aliases: list[str] = []
+# A group-only word ("business", "science", "cs") names the college in
+# "business students", "the business college", or "business and engineering".
+# "about business" stays a topic.
+_GROUP_NOUNS = {"student", "students", "college", "colleges", "school", "schools"}
+_GROUP_JOINERS = {"and", "or", "versus", "vs"}
+_GROUP_FILLERS = {"the", "a", "an"}
+
+
+def group_bare_words() -> set[str]:
+    """Single-word aliases that select a college only when used as the group."""
+    words = set()
+    for aliases in GROUP_ONLY.values():
+        for alias in aliases:
+            prepared = _prepared_alias(alias)
+            if prepared and " " not in prepared:
+                words.add(prepared)
+    return words
+
+
+def _names_a_college(tokens: list[str], index: int, exclude: str) -> bool:
+    """True when the tokens at index begin some other college's name."""
+    if index < 0 or index >= len(tokens):
+        return False
+    window = " ".join(tokens[index : index + 4])
+    for _name, aliases in COLLEGES:
+        for alias in aliases:
+            prepared = _prepared_alias(alias)
+            if not prepared or prepared == exclude:
+                continue
+            if window == prepared or window.startswith(prepared + " "):
+                return True
+    for _name, short in _SHORT.items():
+        prepared = _prepared_alias(short)
+        if not prepared or prepared == exclude:
+            continue
+        if window == prepared or window.startswith(prepared + " "):
+            return True
+    return False
+
+
+def _used_as_group(tokens: list[str], index: int) -> bool:
+    """The word at index is the group, not a topic ("about business")."""
+    word = tokens[index]
+    if index + 1 < len(tokens) and tokens[index + 1] in _GROUP_NOUNS:
+        return True
+    if index + 1 < len(tokens) and tokens[index + 1] in _GROUP_JOINERS:
+        probe = index + 2
+        if probe < len(tokens) and tokens[probe] in _GROUP_FILLERS:
+            probe += 1
+        if _names_a_college(tokens, probe, word):
+            return True
+    prev = index - 1
+    if prev >= 0 and tokens[prev] in _GROUP_FILLERS:
+        prev -= 1
+    if prev >= 0 and tokens[prev] in _GROUP_JOINERS:
+        probe = prev - 1
+        if probe >= 0 and tokens[probe] in _GROUP_FILLERS:
+            probe -= 1
+        if _names_a_college(tokens, probe, word):
+            return True
+    return False
+
+
+def _inside(start: int, end: int, covered: list[tuple[int, int]]) -> bool:
+    """True when this word sits inside a longer alias, such as computer science."""
+    return any(start >= left and end <= right and end - start < right - left for left, right in covered)
+
+
+def group_alias_spots(word: str, normalized: str, covered: list[tuple[int, int]] | None = None) -> list[int]:
+    """Where a group-only college word is used as the group."""
+    prepared = _prepared_alias(word)
+    if not prepared or " " in prepared:
+        return []
+    tokens = list(re.finditer(r"[a-z0-9]+", normalized))
+    words = [match.group() for match in tokens]
+    spots = []
+    for index, match in enumerate(tokens):
+        if words[index] != prepared or (covered and _inside(match.start(), match.end(), covered)):
+            continue
+        if _used_as_group(words, index):
+            spots.append(match.start())
+    return spots
+
+
+def _college_hits(normalized: str) -> list[tuple[int, str, list[str]]]:
+    """Colleges named in an already-normalized question, earliest alias first."""
+    skip = {
+        name: {prepared for word in words if (prepared := _prepared_alias(word)) and " " not in prepared}
+        for name, words in GROUP_ONLY.items()
+    }
+    always: list[tuple[int, str, str]] = []
+    covered: list[tuple[int, int]] = []
     for name, aliases in COLLEGES:
-        hits = [(at, alias) for alias in aliases if (at := _alias_at(alias, normalized)) is not None]
-        if hits:
-            hits.sort()
-            found.append((hits[0][0], name))
-            matched_aliases.extend(alias for _, alias in hits)
+        blocked = skip.get(name, set())
+        for alias in aliases:
+            prepared = _prepared_alias(alias)
+            if not prepared or prepared in blocked:
+                continue
+            at = _alias_at(prepared, normalized)
+            if at is None:
+                continue
+            always.append((at, name, prepared))
+    spans = [(at, at + len(prepared)) for at, _name, prepared in always]
+    # "science students" must not also match inside "computer science students".
+    always = [
+        (at, name, prepared)
+        for at, name, prepared in always
+        if not any(left < at < right or (left == at and right > at + len(prepared)) for left, right in spans)
+    ]
+    covered = [(at, at + len(prepared)) for at, _name, prepared in always]
+    grouped: list[tuple[int, str, str]] = []
+    for name, words in GROUP_ONLY.items():
+        for word in words:
+            prepared = _prepared_alias(word)
+            for at in group_alias_spots(word, normalized, covered):
+                grouped.append((at, name, prepared))
+    by_name: dict[str, list[tuple[int, str]]] = {}
+    for at, name, alias in always + grouped:
+        by_name.setdefault(name, []).append((at, alias))
+    found = []
+    for name, hits in by_name.items():
+        hits.sort()
+        found.append((hits[0][0], name, [alias for _, alias in hits]))
     found.sort()
+    return found
+
+
+def _token_close(word: str, token: str) -> bool:
+    """True when a question token is the alias word or one edit from it."""
+    if word == token:
+        return True
+    if len(word) < 5 or len(token) < 4:
+        return False
+    if token.startswith(word) or word.startswith(token):
+        return True
+    return _distance_at_most(word, token, 1 if len(word) < 7 else 2) is not None
+
+
+def college_named(name: str, question: str) -> bool:
+    """True when the question names this college. A group-only word counts only as the group."""
+    raw = normalize(_fold_marks(question))
+    if any(found == name for _, found, _aliases in _college_hits(raw)):
+        return True
+    blocked = {_prepared_alias(word) for word in GROUP_ONLY.get(name, ()) if _prepared_alias(word)}
+    phrases = []
+    for college in PROFILE.get("colleges") or []:
+        if college.get("name") != name:
+            continue
+        for alias in list(college.get("aliases") or []) + list(college.get("planner_words") or []):
+            prepared = _prepared_alias(alias)
+            if prepared and prepared not in blocked:
+                phrases.append(prepared)
+        break
+    tokens = raw.split()
+    for phrase in phrases:
+        parts = phrase.split()
+        if parts and all(any(_token_close(part, token) for token in tokens) for part in parts):
+            return True
+    return False
+
+
+def _parse(question: str, counts: dict[str, int] | None = None) -> dict:
+    raw = normalize(_fold_marks(question))
+    normalized, read_as = _fold_question_typos(raw, counts)
+    # Match the alias list on the corrected question and on the original. A
+    # spelling _correction refuses (common in the comments, or already an alias)
+    # still selects the college. Edit distance is not the only path.
+    merged: dict[str, tuple[int, list[str]]] = {}
+    for at, name, aliases in _college_hits(normalized):
+        merged[name] = (at, list(aliases))
+    if raw != normalized:
+        for at, name, aliases in _college_hits(raw):
+            if name not in merged:
+                merged[name] = (at, list(aliases))
+    found = sorted((at, name) for name, (at, _aliases) in merged.items())
     colleges = [name for _, name in found]
+    matched_aliases = [alias for _at, aliases in merged.values() for alias in aliases]
     levels = _levels(normalized)
     campus_hits = []
     for label, alias in CAMPUSES:
@@ -1246,6 +1450,87 @@ def _mode(question: str, parsed: dict, spec: dict, slices: list[dict]) -> str:
     return "themes"
 
 
+_COUNT_NOUNS = {"response", "responses", "comment", "comments", "answered", "reply", "replies"}
+_RANK_WORDS = {"most", "highest", "fewest", "lowest", "least", "which"}
+
+
+def _ask_shape(normalized: str) -> dict:
+    """What a simple question is asking, from the group it names and the measure it asks for.
+
+    One reading covers "which college had the most responses" and "which college said yes
+    the most". It does not list questions. A trigger such as "by college" still means the
+    yes-share table.
+    """
+    tokens = normalized.split()
+    nouns = {noun: group for group, names in _BREAKDOWN_NOUNS.items() for noun in names}
+    named = next((nouns[token] for token in tokens if token in nouns), None)
+    trigger = _breakdown_by(normalized)
+    by = named or trigger
+    ranking = any(token in _RANK_WORDS for token in tokens) or trigger is not None
+    has_yes = "yes" in tokens
+    has_no = "no" in tokens
+    has_count = any(token in _COUNT_NOUNS for token in tokens)
+    if by and ranking and has_count and not has_yes and not has_no:
+        return {"kind": "rank_count", "by": by}
+    if by and ranking and has_yes:
+        return {"kind": "breakdown", "by": by}
+    if trigger:
+        return {"kind": "breakdown", "by": trigger}
+    fillers = FUNCTION | _REQUEST_WORDS | _BREAKDOWN_FILLERS | {"the", "a", "an", "of", "had", "have", "has", "was", "were", "did", "does"}
+    content = [token for token in tokens if token not in fillers]
+    if named and content and all(token in nouns for token in content):
+        return {"kind": "breakdown", "by": named}
+    return {}
+
+
+def _shape_from_plan(plan: dict) -> dict:
+    """The same shape when the question planner names a grouping the rules did not."""
+    by = plan.get("breakdown")
+    if by not in {"college", "year", "level", "campus"}:
+        return {}
+    if plan.get("rank") == "count":
+        return {"kind": "rank_count", "by": by}
+    return {"kind": "breakdown", "by": by}
+
+
+def _asks_total(normalized: str) -> bool:
+    """A headcount, such as "how many responses", rather than a yes or no."""
+    tokens = normalized.split()
+    if "yes" in tokens or "no" in tokens or _ask_shape(normalized).get("kind") == "rank_count":
+        return False
+    if "how many" not in normalized and "number of" not in normalized:
+        return False
+    return any(token in _COUNT_NOUNS or token in {"student", "students", "people"} for token in tokens)
+
+
+def _asks_which(text: str) -> bool:
+    tokens = set(normalize(text).split())
+    return bool(tokens & _RANK_WORDS)
+
+
+def _count_extreme(ranked: list[dict], noun: str, text: str) -> str:
+    """The group with the most comments, or the fewest when that is what was asked."""
+    high = max(ranked, key=lambda row: row["comments"])
+    low = min(ranked, key=lambda row: row["comments"])
+    if high["comments"] == low["comments"]:
+        return f"Every {noun} here has the same number of comments ({high['comments']:,})."
+    low_first = bool(set(normalize(text).split()) & {"fewest", "lowest", "least"})
+    lead, other, lead_word, other_word = (low, high, "fewest", "most") if low_first else (high, low, "most", "fewest")
+    verb = "have" if str(lead["label"]).endswith("s") else "has"
+    return (
+        f"{lead['label']} {verb} the {lead_word} comments ({lead['comments']:,}), "
+        f"and {other['label']} the {other_word} ({other['comments']:,})."
+    )
+
+
+def _asks_no(normalized: str) -> bool:
+    """The question asks how many said no, and does not also ask about yes."""
+    tokens = set(normalized.split())
+    if "yes" in tokens or "no" not in tokens:
+        return False
+    return bool(tokens & {"many", "percent", "percentage", "share", "said", "say", "says"})
+
+
 def _breakdown_by(normalized: str) -> str | None:
     """The grouping a question breaks down by, or None. The first one named wins."""
     nouns = {noun: by for by, names in _BREAKDOWN_NOUNS.items() for noun in names}
@@ -1557,7 +1842,7 @@ def _compose(question: str, mode: str, slices: list[dict], focus, residual: list
     if mode == "compare":
         headline, paragraphs = _compare_copy(slices, support, focus, _asks_reasons(question))
     elif mode == "stance":
-        headline, paragraphs = _stance_copy(slices[0], support)
+        headline, paragraphs = _stance_copy(slices[0], support, question)
     else:
         headline, paragraphs = _theme_copy(slices[0], focus, support)
 
@@ -1599,10 +1884,11 @@ def _support(slices: list[dict], mode: str) -> str:
     return "enough"
 
 
-def _stance_copy(piece: dict, support: str) -> tuple[str, list[str]]:
+def _stance_copy(piece: dict, support: str, question: str = "") -> tuple[str, list[str]]:
     stance = piece["stance"]
     labeled = stance["yes"] + stance["no"] + stance["mixed"] + stance["unsure"]
     yes_share = _pct(stance["yes"], labeled) if labeled else 0
+    asked = normalize(question)
     if support == "insufficient":
         return (
             f"{CANT} there are too few comments from {plain_group(piece['label'])} to count yes and no.",
@@ -1611,7 +1897,12 @@ def _stance_copy(piece: dict, support: str) -> tuple[str, list[str]]:
                 "Twenty is the floor used here for a headcount. Widen the year, college, or campus.",
             ],
         )
-    if yes_share > 50:
+    no_share = _pct(stance["no"], labeled) if labeled else 0
+    if _asks_total(asked):
+        headline = f"There are {piece['n']:,} responses in this file."
+    elif _asks_no(asked):
+        headline = f"{stance['no']:,} students opened with no ({no_share}% of comments with a clear position)."
+    elif yes_share > 50:
         headline = f"Most students whose comment starts with a clear answer said yes ({yes_share}%)."
     elif yes_share == 50:
         headline = f"Half of the students whose comment starts with a clear answer said yes ({yes_share}%)."
@@ -1856,6 +2147,151 @@ def _quote_public(record: Record) -> dict:
         "words": record.words,
         "stance": record.stance,
     }
+
+
+# A follow-up that only asks to see the previous answer's comments. Anything
+# left over after these words (a college, a topic, a comparison) is a new question.
+_FOLLOW_TARGET = re.compile(r"\b(?:comments?|quotes?|quotations?|examples?|explanations?)\b")
+_FOLLOW_SHOW = re.compile(r"\b(?:show|list|see|display|give|pull|tell)\b")
+_FOLLOW_BACK = re.compile(r"\b(?:those|these|that|previous|prior|earlier|above|used|showed|shown|last)\b")
+_FOLLOW_NEW = re.compile(
+    r"\b(?:how many|how much|how often|what percent|what share|why|compare|versus|differ)\b|\bvs\b"
+)
+_FOLLOW_NUMBERS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+}
+_FOLLOW_FRAME = frozenset({
+    "show", "showing", "list", "listing", "see", "seeing", "display", "give", "pull", "tell",
+    "me", "us", "please", "can", "could", "would", "you", "your",
+    "comment", "comments", "quote", "quotes", "quotation", "quotations",
+    "example", "examples", "explanation", "explanations",
+    "previous", "prior", "last", "earlier", "above", "used", "showed", "shown", "mentioned",
+    "answer", "answers", "response", "responses",
+    "another", "extra", "additional",
+}) | set(_FOLLOW_NUMBERS)
+QUOTE_FOLLOWUP_CAP = 8
+
+
+def quote_followup(text: str) -> dict | None:
+    """A request to show the previous answer's comments, or None when this is a new question.
+
+    Returns {"count": int | None, "more": bool}. count is set only when the
+    message asks for a number, and it is already capped at QUOTE_FOLLOWUP_CAP.
+    """
+    raw = " ".join((text or "").split())
+    if not raw:
+        return None
+    norm = normalize(raw)
+    if not _FOLLOW_TARGET.search(norm) or _FOLLOW_NEW.search(norm):
+        return None
+    if not (_FOLLOW_SHOW.search(norm) or _FOLLOW_BACK.search(norm)):
+        return None
+    count = None
+    for token in norm.split():
+        if token.isdigit():
+            count = int(token)
+            break
+        if count is None and token in _FOLLOW_NUMBERS:
+            count = _FOLLOW_NUMBERS[token]
+    if count is not None and count < 1:
+        count = None
+    if count is not None:
+        count = min(QUOTE_FOLLOWUP_CAP, count)
+    stop = topic_stop_words(PROFILE)
+    frame = _FOLLOW_FRAME | stop
+    leftover = [
+        token for token in norm.split()
+        if not token.isdigit() and token not in frame and len(token) > 2
+    ]
+    if leftover:
+        return None
+    more = any(token in {"more", "another", "other", "others", "extra", "additional"} for token in norm.split())
+    return {"count": count, "more": more}
+
+
+def _as_id(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value
+    text = str(value or "").strip()
+    return int(text) if text.isdigit() else value
+
+
+def _rank_explanations(pool: list[Record], question: str) -> list[Record]:
+    """Explanations in the slice, best match to the previous question first."""
+    if not pool:
+        return []
+
+    def tiebreak(record: Record) -> tuple:
+        return (0 if 18 <= record.words <= 70 else 1, abs(record.words - 40), -record.year, record.id)
+
+    query = retrieve.query_terms(question, [], FUNCTION)
+    if not query:
+        return sorted(pool, key=tiebreak)
+    return retrieve.rank(pool, query, tiebreak, FUNCTION)
+
+
+def expand_shown_quotes(
+    records: list[Record], result: dict, question: str, preferred_ids: list, count: int
+) -> int:
+    """Replace slice quotations with up to `count` explanations from those same slices.
+
+    Ids already shown on the previous turn come first. The rest are other
+    explanations from the same slice, so every quotation is a real comment.
+    """
+    slices = result.get("slices") or []
+    if not slices:
+        return 0
+    count = max(1, min(QUOTE_FOLLOWUP_CAP, int(count)))
+    pools: list[dict] = []
+    id_to_index: dict = {}
+    for index, piece in enumerate(slices):
+        members = piece.get("members") or frozenset()
+        pool = {
+            record.id: record
+            for record in records
+            if record.id in members and record.bucket == "pass" and not record.duplicate and record.words >= 8
+        }
+        pools.append(pool)
+        for record_id in pool:
+            id_to_index.setdefault(record_id, index)
+    chosen: list[Record] = []
+    seen: set = set()
+    shapes: list[set[str]] = []
+
+    def add(record: Record) -> None:
+        chosen.append(record)
+        seen.add(record.id)
+        shapes.append(set(retrieve.tokens(record.normalized, FUNCTION)))
+
+    for raw in preferred_ids or []:
+        record_id = _as_id(raw)
+        record = next((pool[record_id] for pool in pools if record_id in pool), None)
+        if record is not None and record.id not in seen:
+            add(record)
+            if len(chosen) >= count:
+                break
+    if len(chosen) < count:
+        rest = []
+        for pool in pools:
+            rest.extend(record for record_id, record in pool.items() if record_id not in seen)
+        for record in _rank_explanations(rest, question):
+            if len(chosen) >= count:
+                break
+            if record.id in seen:
+                continue
+            shape = set(retrieve.tokens(record.normalized, FUNCTION))
+            if any(retrieve.near_copy(shape, other) for other in shapes):
+                continue
+            add(record)
+    grouped: list[list[Record]] = [[] for _ in slices]
+    for record in chosen:
+        grouped[id_to_index[record.id]].append(record)
+    for piece, group in zip(slices, grouped):
+        piece["quotes"] = [_quote_public(record) for record in group]
+    result["showing_quotes"] = True
+    return len(chosen)
 
 
 def _scope(spec: dict, groups: list[dict]) -> str:
@@ -2181,7 +2617,10 @@ def _count_breakdown(records, by: str, spec: dict, text: str, qtype: str) -> dic
     parts: dict = {}
     missing = 0
     for record in base:
-        key = _breakdown_key(record, by) if by != "level" else (record.level if record.level != "Not recorded" else None)
+        if qtype == "yes_no_explain" or by != "level":
+            key = _breakdown_key(record, by)
+        else:
+            key = record.level if record.level != "Not recorded" else None
         if key is None:
             if record.bucket != "exclude":
                 missing += 1
@@ -2193,7 +2632,7 @@ def _count_breakdown(records, by: str, spec: dict, text: str, qtype: str) -> dic
     total = sum(len(chosen) for chosen in parts.values())
     rows = []
     for key, chosen in parts.items():
-        label = _breakdown_label(key, by) if by != "level" else str(key)
+        label = _breakdown_label(key, by) if qtype == "yes_no_explain" or by != "level" else str(key)
         piece = _summarize(chosen, label)
         enough = piece["kept"] >= floor
         lead = _lead(piece) if enough and COMPILED else None
@@ -2239,7 +2678,7 @@ def _count_breakdown(records, by: str, spec: dict, text: str, qtype: str) -> dic
                 headline = f"Every {noun} here has the same average rating ({high['average']})."
             else:
                 headline = f"{high['label']} has the highest average rating ({high['average']}), and {low['label']} the lowest ({low['average']})."
-        elif by == "year":
+        elif by == "year" and not _asks_which(text):
             first, last = ranked[0], ranked[-1]
             if first["comments"] == last["comments"]:
                 headline = f"The number of comments stayed the same, at {first['comments']:,} in {first['label']} and {last['label']}."
@@ -2247,12 +2686,7 @@ def _count_breakdown(records, by: str, spec: dict, text: str, qtype: str) -> dic
                 verb = "rose" if last["comments"] > first["comments"] else "fell"
                 headline = f"The number of comments {verb} from {first['comments']:,} in {first['label']} to {last['comments']:,} in {last['label']}."
         else:
-            high = max(ranked, key=lambda row: row["comments"])
-            low = min(ranked, key=lambda row: row["comments"])
-            if high["comments"] == low["comments"]:
-                headline = f"Every {noun} here has the same number of comments ({high['comments']:,})."
-            else:
-                headline = f"{high['label']} has the most comments ({high['comments']:,}), and {low['label']} the fewest ({low['comments']:,})."
+            headline = _count_extreme(ranked, noun, text)
     few = [row for row in shown if not row["enough"]]
     few_sentence = ""
     if few and ranked:
@@ -2334,12 +2768,13 @@ def _apply_profile(profile: dict) -> None:
     """Rebuild every survey-specific table from a newly activated profile."""
     global PROFILE, THEMES, COMPILED, REVIEW, COLLEGES, CAMPUSES, _SHORT, YEAR_FIRST, YEAR_LAST, _YEAR
     global LAW_LEVEL, META_WORDS, REFUSALS, REFUSAL_LINES, _MEASURES, FOLLOWUPS, CAMPUS_CAVEAT
-    global THEME_PHRASES, TYPO_TARGETS, _CAMPUS_NAMES
+    global THEME_PHRASES, TYPO_TARGETS, _CAMPUS_NAMES, GROUP_ONLY
     PROFILE = profile
     THEMES = [(theme["id"], theme["label"], list(theme["patterns"])) for theme in profile["themes"]]
     COMPILED = [(theme_id, label, [re.compile(pattern) for pattern in patterns]) for theme_id, label, patterns in THEMES]
     REVIEW = {theme["id"]: theme["review"] for theme in profile["themes"] if theme.get("review")}
     COLLEGES = [(college["name"], list(college["aliases"])) for college in profile["colleges"]]
+    GROUP_ONLY = _group_only_table(profile)
     CAMPUSES = [(campus["label"], campus["alias"]) for campus in profile["campuses"]]
     _SHORT = {college["name"]: college.get("short") or college["name"] for college in profile["colleges"]}
     YEAR_FIRST = profile["years"]["first"]

@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 
 from pipeline import profiles
-from pipeline.answer import answer
+from pipeline.answer import answer, expand_shown_quotes, quote_followup
 from pipeline.check_accuracy import score_output, spelled_numbers
 from pipeline.corpus import Record, survey_question
 from pipeline.hard_filter import normalize
@@ -81,7 +81,27 @@ TITLE = (
 )
 
 
-def reply(records: list[Record], message: str, settings: dict) -> dict:
+# Counted on purpose: the model is not asked to invent a number of comments.
+_FOLLOW_SUMMARY = (
+    "These are comments from the previous answer's slice. "
+    "They come from the same comments as that answer."
+)
+
+
+def reply(records: list[Record], message: str, settings: dict, prior: dict | list | None = None) -> dict:
+    """Answer one message.
+
+    prior is earlier turns of this chat, and it is used only when the message
+    asks to see the previous answer's comments. Any other message is answered
+    from its own wording. The model, when it writes a summary, still sees this
+    message alone.
+    """
+    anchor = _prior_anchor(prior)
+    follow = quote_followup(message) if anchor else None
+    if anchor and follow:
+        shown = _show_previous_quotes(records, anchor, follow)
+        if shown is not None:
+            return shown
     result = answer(records, message)
     if result.get("error"):
         return {"text": result["error"], "quotes": [], "source": "filter", "accuracy": None}
@@ -90,6 +110,53 @@ def reply(records: list[Record], message: str, settings: dict) -> dict:
     if planner:
         outcome["planner"] = planner
     return outcome
+
+
+def _prior_anchor(prior: dict | list | None) -> dict | None:
+    """The earlier question whose slice a comment follow-up should reuse, plus the quote ids last shown."""
+    if not prior:
+        return None
+    if isinstance(prior, dict):
+        question = str(prior.get("question") or "").strip()
+        if not question or quote_followup(question):
+            return None
+        return {"question": question, "quote_ids": list(prior.get("quote_ids") or [])}
+    turns = [turn for turn in prior if str(turn.get("question") or "").strip()]
+    question = ""
+    for turn in reversed(turns):
+        if not quote_followup(turn.get("question") or ""):
+            question = str(turn.get("question") or "").strip()
+            break
+    if not question:
+        return None
+    return {"question": question, "quote_ids": list(turns[-1].get("quote_ids") or [])}
+
+
+def _follow_count(follow: dict, quote_ids: list) -> int:
+    asked = follow.get("count")
+    if asked:
+        return max(1, min(8, int(asked)))
+    stored = len(quote_ids or [])
+    if follow.get("more"):
+        return min(8, max(stored, 3) + 3)
+    return min(8, stored or 3)
+
+
+def _show_previous_quotes(records: list[Record], anchor: dict, follow: dict) -> dict | None:
+    """Quotations from the previous answer's slice. The summary is counted, not written by the model."""
+    result = answer(records, anchor["question"])
+    if result.get("error") or not result.get("slices"):
+        return None
+    count = _follow_count(follow, anchor.get("quote_ids") or [])
+    shown = expand_shown_quotes(records, result, anchor["question"], anchor.get("quote_ids") or [], count)
+    if shown < 1:
+        return None
+    result["summary"] = _FOLLOW_SUMMARY
+    result["showing_quotes"] = True
+    findings = _findings(result)
+    dashboard = _dashboard(result)
+    result = {**result, "findings": findings, "dashboard": dashboard, "showing_quotes": True}
+    return _with_accuracy(_template(result), result, records, "Filtered counts")
 
 
 def _planned(records: list[Record], message: str, settings: dict, result: dict) -> tuple[dict, dict | None]:
@@ -898,7 +965,9 @@ def _share(part: int, whole: int) -> int:
 
 
 def _quotes(result: dict) -> list[dict]:
-    """Up to three quotations. A comparison takes turns so both groups appear."""
+    """Up to three quotations, or up to eight when showing the previous answer's comments.
+    A comparison takes turns so both groups appear."""
+    limit = 8 if result.get("showing_quotes") else 3
     pools = []
     for piece in result.get("slices") or []:
         pool = [
@@ -914,9 +983,9 @@ def _quotes(result: dict) -> list[dict]:
         if pool:
             pools.append(pool)
     chosen = []
-    while len(chosen) < 3 and any(pools):
+    while len(chosen) < limit and any(pools):
         for pool in pools:
-            if pool and len(chosen) < 3:
+            if pool and len(chosen) < limit:
                 chosen.append(pool.pop(0))
     return chosen
 

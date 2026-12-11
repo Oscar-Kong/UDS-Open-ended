@@ -59,13 +59,19 @@
       "aliases": [
         "khoury",
         "computer science",
-        "ccis"
+        "ccis",
+        "khoury college",
+        "cs"
+      ],
+      "group_only": [
+        "cs"
       ],
       "short": "Khoury",
       "planner_words": [
         "khoury",
         "ccis",
         "computer science",
+        "khoury college",
         "cs"
       ]
     },
@@ -73,12 +79,15 @@
       "name": "College of Engineering",
       "aliases": [
         "college of engineering",
-        "engineering"
+        "engineering",
+        "engineering college",
+        "coe"
       ],
       "short": "Engineering",
       "planner_words": [
         "engineering",
         "engineers",
+        "engineering college",
         "coe"
       ]
     },
@@ -87,27 +96,51 @@
       "aliases": [
         "damore",
         "mckim",
-        "business school"
+        "business school",
+        "dmore",
+        "d'amore",
+        "damore mckim",
+        "dmore mckim",
+        "business college",
+        "buisness",
+        "buisness college",
+        "school of business",
+        "dmsb",
+        "business"
+      ],
+      "group_only": [
+        "business"
       ],
       "short": "D'Amore-McKim",
       "planner_words": [
         "damore",
         "mckim",
         "business",
-        "dmsb"
+        "dmsb",
+        "dmore",
+        "buisness",
+        "business school",
+        "business college",
+        "damore mckim",
+        "dmore mckim",
+        "school of business"
       ]
     },
     {
       "name": "Bouve College of Hlth Sciences",
       "aliases": [
         "bouve",
+        "bouvé",
         "health sciences",
-        "health science"
+        "health science",
+        "bouve college"
       ],
       "short": "Bouvé",
       "planner_words": [
         "bouve",
-        "health"
+        "bouvé",
+        "health",
+        "bouve college"
       ]
     },
     {
@@ -155,12 +188,20 @@
     {
       "name": "College of Science",
       "aliases": [
-        "college of science"
+        "college of science",
+        "science college",
+        "science",
+        "cos"
+      ],
+      "group_only": [
+        "science"
       ],
       "short": "Science",
       "planner_words": [
         "science",
-        "cos"
+        "cos",
+        "college of science",
+        "science college"
       ]
     },
     {

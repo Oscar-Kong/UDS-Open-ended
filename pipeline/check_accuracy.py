@@ -239,6 +239,48 @@ WORDING_CASES = [
         "question": "How many say yes, and how many say no?",
         "headline": "Most students whose comment starts with a clear answer said yes (63%).",
     },
+    {
+        "question": "Which college had the most responses",
+        "mode": "breakdown",
+        "breakdown_by": "college",
+        "metric": "comments",
+        "headline": "Engineering has the most comments (6,044), and Law the fewest (605).",
+        "chart": "Comments, by college",
+    },
+    {
+        "question": "Which college had the fewest responses",
+        "mode": "breakdown",
+        "metric": "comments",
+        "headline": "Law has the fewest comments (605), and Engineering the most (6,044).",
+    },
+    {
+        "question": "Which year had the most comments",
+        "mode": "breakdown",
+        "breakdown_by": "year",
+        "metric": "comments",
+        "headline": "2020 has the most comments",
+    },
+    {
+        "question": "Which college said yes the most",
+        "mode": "breakdown",
+        "breakdown_by": "college",
+        "headline": "Science had the highest share of students saying yes (75%)",
+    },
+    {
+        "question": "How many responses are there",
+        "mode": "stance",
+        "headline": "There are 23,236 responses in this file.",
+    },
+    {
+        "question": "How many said no",
+        "mode": "stance",
+        "headline": "2,986 students opened with no (19% of comments with a clear position).",
+    },
+    {
+        "question": "How many students answered",
+        "mode": "stance",
+        "headline": "There are 23,236 responses in this file.",
+    },
     # Typos: a near miss of a word the parser reads is corrected and reported.
     {
         "question": "How do enginering and khoury students compare?",
@@ -295,6 +337,50 @@ WORDING_CASES = [
         "question": "What do CPS and CAMD students say about sciences?",
         "mode": "compare",
         "read_as": [],
+    },
+    # Everyday college names, including a close misspelling. "about business" stays a topic.
+    {
+        "question": "How do dmore mckim and engineering students compare?",
+        "mode": "compare",
+        "slices": 2,
+        "scope": "D'Amore-McKim vs Engineering",
+        "no_mentions": True,
+    },
+    {
+        "question": "How do the buisness college and engineering students compare?",
+        "mode": "compare",
+        "slices": 2,
+        "scope": "D'Amore-McKim vs Engineering",
+        "no_mentions": True,
+    },
+    {
+        "question": "How do business and engineering students compare?",
+        "mode": "compare",
+        "slices": 2,
+        "scope": "D'Amore-McKim vs Engineering",
+        "no_mentions": True,
+    },
+    {
+        "question": "How do science and engineering students compare?",
+        "mode": "compare",
+        "slices": 2,
+        "scope": "Science vs Engineering",
+        "no_mentions": True,
+    },
+    {
+        "question": "What do business students say?",
+        "no_mentions": True,
+        "scope": "D'Amore-McKim School Business",
+    },
+    {
+        "question": "What do science students say?",
+        "no_mentions": True,
+        "scope": "College of Science",
+    },
+    {
+        "question": "What do students say about business?",
+        "basis": "mentions",
+        "scope": "All respondents",
     },
     {
         "question": "How do students rate co-op?",
@@ -738,11 +824,13 @@ def check_summaries(records) -> list[tuple[str, list[str]]]:
     outcomes.append(("brevity-range", _brevity_range(records)))
     outcomes.append(("history-source", _history_source()))
     outcomes.append(("model-used", _model_used()))
+    outcomes.append(("greeting-lines", _greeting_lines_check()))
     outcomes.append(("quote-retrieval", _quote_retrieval(records)))
     outcomes.append(("quote-outside-slice", _quote_outside_slice(records)))
     outcomes.append(("grounding-retry", _grounding_retry(records)))
     outcomes.append(("grounded-fallbacks", _grounded_fallbacks(records)))
     outcomes.append(("embeddings-optional", _embeddings_optional(records)))
+    outcomes.extend(_quote_followup_cases(records))
     return outcomes
 
 
@@ -828,6 +916,125 @@ def _embeddings_optional(records) -> list[str]:
     if ids(answer_module.answer(records, question)) != expected:
         problems.append("turning embeddings off did not restore the BM25 quotes")
     return problems
+
+
+def _quote_followup_cases(records) -> list[tuple[str, list[str]]]:
+    """A later "show me the comments" reuses the previous slice. A new question does not."""
+    import tempfile
+    from pathlib import Path
+
+    from pipeline import chat as chat_module
+    from pipeline.history import ChatLog
+
+    problems_show: list[str] = []
+    problems_new: list[str] = []
+    problems_topic: list[str] = []
+    question = "What is the main reason students feel they have an advantage?"
+    base = answer(records, question)
+    members = set()
+    for piece in base.get("slices") or []:
+        members.update(piece.get("members") or ())
+    by_id = {record.id: record for record in records}
+    first = chat_module.reply(records, question, {})
+    ids = [quote["id"] for quote in first.get("quotes") or []]
+    if len(ids) < 1:
+        problems_show.append("the first answer had no quotes")
+        return [("quote-followup", problems_show), ("quote-followup-new", ["skipped"]), ("quote-followup-topic", ["skipped"])]
+    prior = {"question": question, "quote_ids": ids}
+    calls: list[int] = []
+    original = chat_module._complete
+    chat_module._complete = lambda *args, **kwargs: calls.append(1) or "The model should not write this."
+    try:
+        second = chat_module.reply(
+            records,
+            "Show me the 5 comments from that answer",
+            {"api_key": "test-not-real"},
+            prior=prior,
+        )
+    finally:
+        chat_module._complete = original
+    got = [quote["id"] for quote in second.get("quotes") or []]
+    if calls:
+        problems_show.append("the follow-up called the model")
+    if second.get("source") != "filter":
+        problems_show.append(f"follow-up source is {second.get('source')}, expected the counted summary")
+    if len(got) != 5:
+        problems_show.append(f"follow-up returned {len(got)} quotes, expected 5")
+    if got[: len(ids)] != ids:
+        problems_show.append(f"follow-up did not keep the previous quote ids first ({got[:3]} vs {ids})")
+    text = second.get("text") or ""
+    if "previous answer" not in text.lower():
+        problems_show.append("the summary does not say these comments are from the previous answer")
+    if re.search(r"\d", text):
+        problems_show.append("the summary includes a number")
+    for quote in second.get("quotes") or []:
+        qid = quote.get("id")
+        record = by_id.get(qid)
+        if qid not in members:
+            problems_show.append(f"quote {qid} is not in the previous slice")
+        if record is None or record.bucket != "pass":
+            problems_show.append(f"quote {qid} is not an explanation")
+            continue
+        shown = str(quote.get("text") or "").rstrip("…").strip()
+        if shown and not record.text.startswith(shown[:80]):
+            problems_show.append(f"quote {qid} does not match the comment")
+    if not (second.get("accuracy") or {}).get("ok"):
+        failed = [
+            f"{item['label']}: {item['detail']}"
+            for item in (second.get("accuracy") or {}).get("checks") or []
+            if not item.get("ok")
+        ]
+        problems_show.append("accuracy checks failed (" + "; ".join(failed) + ")")
+    again = chat_module.reply(records, "Can you show me those 5 comments", {}, prior=prior)
+    if [quote["id"] for quote in again.get("quotes") or []][: len(ids)] != ids or len(again.get("quotes") or []) != 5:
+        problems_show.append("“those 5 comments” did not return the same 5 from the slice")
+
+    fresh = chat_module.reply(records, "How do undergraduate and graduate students differ?", {}, prior=prior)
+    fresh_text = fresh.get("text") or ""
+    if "previous answer" in fresh_text.lower():
+        problems_new.append("a new comparison reused the previous answer")
+    labels = " ".join(str(block.get("label") or "") for block in fresh.get("findings") or [])
+    if "Undergraduate" not in labels or "Graduate" not in labels:
+        problems_new.append("the new question was not answered as the undergraduate and graduate comparison")
+    if len(fresh.get("quotes") or []) > 3:
+        problems_new.append("a new question returned more than the usual quotations")
+
+    salary = chat_module.reply(records, "Show me the comments about salary", {}, prior=prior)
+    salary_text = (salary.get("text") or "").lower()
+    if "previous answer" in salary_text:
+        problems_topic.append("a salary question reused the previous answer")
+    if "salary" not in salary_text:
+        problems_topic.append("the salary question was not answered as a salary question")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        log = ChatLog(Path(tmp) / "chats.json")
+        saved = log.append_turn(
+            None,
+            question,
+            {"text": "counted", "quotes": [{"id": ids[0], "text": "SECRET BODY"}], "source": "filter"},
+            "",
+            "UDS_Cleaned.csv",
+        )
+        log.append_turn(
+            saved["id"],
+            "Show me the 5 comments from that answer",
+            {"text": "more", "quotes": [{"id": 8, "text": "SECRET TOO"}], "source": "filter"},
+            "",
+            "UDS_Cleaned.csv",
+        )
+        turns = log.recent_turns(saved["id"])
+        if len(turns) != 2 or turns[-1]["quote_ids"] != [8]:
+            problems_show.append("saved turns did not keep the latest quote ids")
+        if "SECRET" in str(turns):
+            problems_show.append("saved turns passed the comment text onward")
+        earlier = log.recent_turns(saved["id"], skip_last=True)
+        if len(earlier) != 1 or earlier[0]["quote_ids"] != [ids[0]]:
+            problems_show.append("editing the last turn did not keep the turn before it")
+    return [
+        ("quote-followup", problems_show),
+        ("quote-followup-new", problems_new),
+        ("quote-followup-topic", problems_topic),
+    ]
 
 
 def _quote_outside_slice(records) -> list[str]:
@@ -967,6 +1174,55 @@ def _grounded_fallbacks(records) -> list[str]:
         found = [item for items in grounding_problems(text, result).values() for item in items]
         found += quote_slice_problems(result)
         problems.extend(f"{question!r}: {item}" for item in found)
+    return problems
+
+
+def _greeting_lines_check() -> list[str]:
+    """The home screen shows the active profile's survey item, split at "Please explain"."""
+    import tempfile
+
+    from app import greeting_lines, public_profile
+    from pipeline import profiles
+    from tests import synthetic
+
+    uds = [
+        "Do you feel Northeastern students have any advantages over non-Northeastern peers?",
+        "Please explain.",
+    ]
+    problems = []
+    if greeting_lines(profiles.load(profiles.DEFAULT_ID)["survey_question"]) != uds:
+        problems.append(f"UDS greeting is {greeting_lines(profiles.load(profiles.DEFAULT_ID)['survey_question'])!r}")
+    if greeting_lines(synthetic.ADVISING_QUESTION) != ["Did academic advising help you?", "Please explain."]:
+        problems.append(f"advising greeting is {greeting_lines(synthetic.ADVISING_QUESTION)!r}")
+    if greeting_lines(synthetic.DINING_QUESTION) != ["How would you rate campus dining?", "Please explain."]:
+        problems.append(f"dining greeting is {greeting_lines(synthetic.DINING_QUESTION)!r}")
+    if greeting_lines(synthetic.HOUSING_QUESTION) != [synthetic.HOUSING_QUESTION]:
+        problems.append(f"housing greeting is {greeting_lines(synthetic.HOUSING_QUESTION)!r}")
+    if greeting_lines("Did it help? please explain") != ["Did it help?", "please explain."]:
+        problems.append("a missing period on the explain line was not kept with the survey's own words")
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    if uds[0] not in html or f"<span>{uds[1]}</span>" not in html:
+        problems.append("the empty state does not show the UDS survey question")
+    if "Ask what the advantage comments say." in html or "Answers stay inside the filtered survey file." in html:
+        problems.append("the empty state still has the old greeting")
+    try:
+        profiles.activate(profiles.load(profiles.DEFAULT_ID))
+        shown = public_profile()
+        if [shown.get("greeting"), shown.get("greeting_more")] != uds:
+            problems.append(f"UDS home screen is {shown.get('greeting')!r} / {shown.get('greeting_more')!r}")
+        with tempfile.TemporaryDirectory() as folder:
+            housing, _, _ = _synthetic_survey("housing", "open", Path(folder))
+            profiles.activate(housing)
+            shown = public_profile()
+            if shown.get("greeting") != synthetic.HOUSING_QUESTION or shown.get("greeting_more"):
+                problems.append(f"housing home screen is {shown.get('greeting')!r} / {shown.get('greeting_more')!r}")
+            advising, _, _ = _synthetic_survey("advising", "yes_no_explain", Path(folder))
+            profiles.activate(advising)
+            shown = public_profile()
+            if [shown.get("greeting"), shown.get("greeting_more")] != ["Did academic advising help you?", "Please explain."]:
+                problems.append(f"advising home screen is {shown.get('greeting')!r} / {shown.get('greeting_more')!r}")
+    finally:
+        profiles.activate(profiles.load(profiles.DEFAULT_ID))
     return problems
 
 
@@ -2540,6 +2796,8 @@ def score_output(result: dict, text: str, records) -> dict:
     ]
     if slice_problems:
         fit = {"ok": False, "label": "Slice", "detail": slice_problems[0][:1].upper() + slice_problems[0][1:] + "."}
+    elif result.get("showing_quotes"):
+        fit = {"ok": True, "label": "Slice", "detail": "The quotations are explanations from the previous answer's slice."}
     elif result.get("support") == "insufficient":
         fit = {"ok": True, "label": "Slice", "detail": "The summary says these comments do not answer."}
     else:
@@ -2702,14 +2960,17 @@ def check_summary(text: str, result: dict) -> list[str]:
     support = result.get("support")
     mentions = result.get("basis") == "mentions"
     first = (split_sentences(text) or [""])[0].lower()
-    if (support == "insufficient" or result.get("refusal")) and not any(phrase in first for phrase in REFUSAL):
+    # A request to see the previous comments is not a new answer, so it does not
+    # have to open with the earlier refusal or repeat that the figures are mentions.
+    showing = bool(result.get("showing_quotes"))
+    if (support == "insufficient" or result.get("refusal")) and not showing and not any(phrase in first for phrase in REFUSAL):
         problems.append("the question cannot be answered here, but the first sentence does not say so")
     words = spelled_numbers(text)
     if words:
         problems.append(f"number written in words ({', '.join(words[:3])}) cannot be checked; write it as digits")
     if support == "enough" and not mentions and any(phrase in lowered for phrase in ("don't answer", "do not answer", "does not answer")):
         problems.append("the slice has enough comments, but the summary refuses the question")
-    if mentions and support != "insufficient" and not any(word in lowered for word in MENTION_WORDS):
+    if mentions and support != "insufficient" and not showing and not any(word in lowered for word in MENTION_WORDS):
         problems.append("the figures are comments that mention the topic, but the summary does not say so")
 
     problems.extend(figure_problems(text, result))
@@ -2856,7 +3117,7 @@ def figure_problems(text: str, result: dict) -> list[str]:
 
 def _entities(text: str) -> list[tuple[int, tuple[str, str]]]:
     """Colleges, levels, campuses, years, and reasons named in a text, with their positions."""
-    from pipeline.answer import CAMPUSES, COLLEGES, _alias_at, _fold_marks, _short
+    from pipeline.answer import CAMPUSES, COLLEGES, _fold_marks, _short, group_alias_spots, group_bare_words
     from pipeline.hard_filter import normalize
 
     folded = normalize(_fold_marks(text))
@@ -2866,12 +3127,20 @@ def _entities(text: str) -> list[tuple[int, tuple[str, str]]]:
             continue
         short = normalize(_fold_marks(_short(name)))
         options = list(aliases) + [short, normalize(_fold_marks(name))]
+        bare = group_bare_words()
         for alias in set(options):
-            if alias == "science":
+            prepared = normalize(_fold_marks(alias))
+            if not prepared:
+                continue
+            # "science" stays the college's short name. "business" and "cs" count
+            # only when the sentence uses them as the group, so a topic does not.
+            if prepared == "science":
                 pattern = r"(?<!computer )(?<!health )(?<!social )\bscience\b(?! students)?"
                 spots = [match.start() for match in re.finditer(pattern, folded)]
+            elif prepared in bare and " " not in prepared:
+                spots = group_alias_spots(prepared, folded)
             else:
-                spots = [m.start() for m in re.finditer((r"\b" if " " not in alias else "") + re.escape(alias) + (r"\b" if " " not in alias else ""), folded)]
+                spots = [m.start() for m in re.finditer((r"\b" if " " not in prepared else "") + re.escape(prepared) + (r"\b" if " " not in prepared else ""), folded)]
             found.extend((at, ("college", name)) for at in spots)
     for label, alias in CAMPUSES:
         found.extend((m.start(), ("campus", label)) for m in re.finditer(rf"\b{re.escape(alias)}\b", folded))

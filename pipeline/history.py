@@ -74,6 +74,33 @@ class ChatLog:
             self._write(_trim(chats))
             return chat
 
+    def recent_turns(self, chat_id: str, *, skip_last: bool = False) -> list[dict]:
+        """Completed turns, oldest first: the question, quote ids, and dataset. No comment text."""
+        chat = self.get(chat_id)
+        if not chat:
+            return []
+        messages = list(chat.get("messages") or [])
+        if skip_last and len(messages) >= 2:
+            messages = messages[:-2]
+        turns = []
+        index = 0
+        while index + 1 < len(messages):
+            user, assistant = messages[index], messages[index + 1]
+            if user.get("role") != "user" or assistant.get("role") != "assistant":
+                index += 1
+                continue
+            ids = []
+            for quote in assistant.get("quotes") or []:
+                if isinstance(quote, dict) and quote.get("id") is not None:
+                    ids.append(quote["id"])
+            turns.append({
+                "question": user.get("content") or "",
+                "quote_ids": ids,
+                "dataset": assistant.get("dataset") or chat.get("dataset") or "",
+            })
+            index += 2
+        return turns
+
     def last_turn(self, chat_id: str) -> str | None:
         """Why the last turn of a chat cannot be replaced, or None when it can."""
         chat = self.get(chat_id)

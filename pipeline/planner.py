@@ -85,6 +85,7 @@ def _system() -> str:
 
 def _uds_system() -> str:
     colleges = "\n".join(f'- "{name}" (also: {", ".join(aliases)})' for name, aliases in _answer.COLLEGES)
+    group_hint = _group_hint()
     campuses = ", ".join(f'"{label}"' for label, _ in _answer.CAMPUSES)
     themes = "\n".join(f'- "{theme_id}": {_theme_help()[theme_id]}' for theme_id, _, _ in _answer.THEMES)
     return f"""You turn one question into a JSON query plan for a fixed survey dataset. You never see the data.
@@ -94,11 +95,12 @@ Each row is one graduate's comment, with college, level, campus, and graduation 
 
 Return only one JSON object, no prose, with exactly these keys:
 {{"mode": "themes", "colleges": [], "levels": [], "campuses": [], "year_from": null, "year_to": null,
-"compare_years": [], "split_year": null, "themes": [], "topic_terms": [], "refuse": null}}
+"compare_years": [], "split_year": null, "themes": [], "topic_terms": [], "breakdown": null, "rank": null, "refuse": null}}
 
 mode: "stance" for how many / what share say yes or no; "compare" when the question contrasts exactly two named groups or two periods; otherwise "themes" (what reasons or advantages students give).
 colleges (exact strings, at most 2, only if the question names them; fix typos):
 {colleges}
+{group_hint}
 levels (at most 2): "undergraduate", "graduate", "law". "graduates" that only means alumni of a year is not a level.
 campuses (exact strings, at most 2): {campuses}. "Boston campus" means "Boston".
 Years: year_from / year_to filter a range (after 2020 means year_from 2021; since 2020 means 2020; before 2020 means year_to 2019).
@@ -108,7 +110,9 @@ themes (ids, only reasons the question asks about; synonyms count):
 {themes}
 Words like advantage, edge, perks, upper hand, benefit are the survey item itself, not a theme.
 topic_terms: up to 3 words copied from the question for a topic that no theme covers (for example salary, employers, pay). Correct spelling. Never generic words. If a theme covers the topic (price is cost, job hunting is career), use the theme and leave topic_terms empty; comments must contain every topic term, so extra terms shrink the answer.
-refuse: null, or one of "off_topic" (not about Northeastern students' advantages or experience at all), "no_field" (asks about a kind of student the file has no field for, such as international, first-generation, transfer, athletes, women, or a race), "needs_two_groups" (asks to compare or break down without naming two groups, such as "by college"), "needs_year" (asks what changed with no year), "outside_years" (names a year outside {_years()[0]} to {_years()[1]}).
+breakdown: "college", "year", "level", or "campus" when the question asks which of those groups, or asks for all of them, without naming two specific ones ("which college had the most responses", "by college"). Otherwise null.
+rank: "count" when that breakdown asks who had the most or fewest responses or comments; "yes" when it asks who said yes most; null otherwise.
+refuse: null, or one of "off_topic" (not about Northeastern students' advantages or experience at all), "no_field" (asks about a kind of student the file has no field for, such as international, first-generation, transfer, athletes, women, or a race), "needs_two_groups" (asks to compare two groups but names neither group nor a breakdown), "needs_year" (asks what changed with no year), "outside_years" (names a year outside {_years()[0]} to {_years()[1]}). Do not refuse when breakdown is set.
 For a question with several parts, plan the main part. A vague question about the survey is mode "themes" with empty lists."""
 
 
@@ -133,7 +137,7 @@ def can_replace(result: dict, plan: dict) -> bool:
     rules refusal. Otherwise a nonsense question would get the whole-file summary."""
     if result.get("mode") != "unsupported":
         return True
-    keys = ("colleges", "levels", "campuses", "year_from", "year_to", "compare_years", "split_year", "themes", "topic_terms", "refuse")
+    keys = ("colleges", "levels", "campuses", "year_from", "year_to", "compare_years", "split_year", "themes", "topic_terms", "breakdown", "rank", "refuse")
     return any(plan.get(key) for key in keys)
 
 
@@ -189,7 +193,7 @@ def validate(raw: dict, question: str) -> tuple[dict, list[str]]:
         name = _college(value)
         if name is None:
             dropped.append(f"college {value!r} is not in the list")
-        elif not _named(_college_words()[name] + [alias for n, aliases in _answer.COLLEGES if n == name for alias in aliases], tokens):
+        elif not _answer.college_named(name, question):
             dropped.append(f"college {_short(name)} is not in the question")
         elif name not in colleges:
             colleges.append(name)
@@ -290,6 +294,26 @@ def validate(raw: dict, question: str) -> tuple[dict, list[str]]:
                 themes.remove(theme_id)
                 dropped.append(f"theme {theme_id} would narrow the {' '.join(terms)} mentions")
 
+    breakdown = raw.get("breakdown")
+    group_nouns = {noun for names in _answer._BREAKDOWN_NOUNS.values() for noun in names}
+    if breakdown in (None, "", "null", "none"):
+        breakdown = None
+    elif breakdown not in {"college", "year", "level", "campus"}:
+        dropped.append(f"breakdown {breakdown!r} is not a grouping")
+        breakdown = None
+    elif not _named(list(group_nouns), tokens):
+        dropped.append(f"breakdown {breakdown} is not in the question")
+        breakdown = None
+    rank = raw.get("rank")
+    if rank in (None, "", "null", "none"):
+        rank = None
+    elif rank not in {"count", "yes", "no"}:
+        dropped.append(f"rank {rank!r} is not a measure")
+        rank = None
+    elif breakdown is None:
+        dropped.append(f"rank {rank} without a breakdown")
+        rank = None
+
     refuse = raw.get("refuse")
     if refuse in (None, "", "null", "none"):
         refuse = None
@@ -311,7 +335,9 @@ def validate(raw: dict, question: str) -> tuple[dict, list[str]]:
         "split_year": split_year,
         "themes": themes[:3],
         "topic_terms": terms,
-        "refuse": refuse,
+        "breakdown": breakdown,
+        "rank": rank,
+        "refuse": None if breakdown and refuse == "needs_two_groups" else refuse,
     }
     return plan, dropped
 
@@ -339,9 +365,23 @@ def _strings(value) -> list[str]:
 def _college(value: str) -> str | None:
     folded = normalize(_fold_marks(value))
     for name, aliases in _answer.COLLEGES:
-        if folded == normalize(_fold_marks(name)) or folded in aliases or folded == normalize(_short(name)):
+        prepared = {normalize(_fold_marks(alias)) for alias in aliases}
+        if folded == normalize(_fold_marks(name)) or folded in prepared or folded == normalize(_short(name)):
             return name
     return None
+
+
+def _group_hint() -> str:
+    """How a short word names a college only when the question uses it as the group."""
+    lines = []
+    for name, words in _answer.GROUP_ONLY.items():
+        sample = words[0]
+        lines.append(
+            f'"{sample}" is "{_short(name)}" only when it names the group of students '
+            f'("{sample} students", "the {sample} college", "{sample} and" another college). '
+            f'"about {sample}" is a topic, not the college.'
+        )
+    return "\n".join(lines)
 
 
 def _named(words: list[str], tokens: list[str]) -> bool:
