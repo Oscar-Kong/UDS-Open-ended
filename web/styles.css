@@ -17,7 +17,7 @@
   --space-xl: 32px;
   --space-2xl: 48px;
   --font: "Lato", "Helvetica Neue", Arial, sans-serif;
-  --rail: 11.25rem;
+  --rail: 12rem;
   --rail-gap: 40px;
   --reply: 46rem;
 }
@@ -208,6 +208,64 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   border-radius: 2px;
   color: var(--color-subtle);
 }
+.history-row.is-confirming { display: block; min-width: 0; }
+.history-confirm {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 2px;
+  background: var(--color-background);
+}
+.history-confirm-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.history-confirm-ask {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.3;
+}
+.history-confirm-actions { display: flex; gap: 6px; min-width: 0; }
+.history-confirm-cancel,
+.history-confirm-yes {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  border-radius: 2px;
+  padding: 8px 4px;
+  font-size: 14px;
+  font-weight: 700;
+}
+.history-confirm-cancel {
+  background: #fff;
+  color: var(--color-foreground);
+  border: 1px solid var(--color-border);
+}
+.history-confirm-cancel:hover { background: var(--color-muted); }
+.history-confirm-yes {
+  background: var(--color-accent);
+  color: var(--color-on-primary);
+  border: 1px solid var(--color-accent);
+}
+.history-confirm-yes:hover { background: #a30d25; border-color: #a30d25; }
+.history-confirm-cancel:disabled,
+.history-confirm-yes:disabled { opacity: 0.55; cursor: not-allowed; }
+.history-confirm-cancel:focus,
+.history-confirm-yes:focus {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 2px;
+}
 .saved-runs { display: flex; flex-direction: column; gap: 4px; }
 .saved-run { border: 1px solid var(--color-border); background: white; }
 
@@ -337,9 +395,9 @@ main {
   margin-left: 0;
   margin-right: 0;
 }
-/* A rail that holds only Scope, or whose details are hidden, is narrower. */
+/* Scope-only and details-hidden rails stay wide enough for the status sentence. */
 .turn.assistant.has-facts.is-slim,
-#chat.details-hidden .turn.assistant.has-facts { grid-template-columns: 8.5rem minmax(0, 1fr); }
+#chat.details-hidden .turn.assistant.has-facts { grid-template-columns: 12rem minmax(0, 1fr); }
 #chat.details-hidden .facts .fact,
 #chat.details-hidden .facts .fact-slice { display: none; }
 .reply { min-width: 0; display: flex; flex-direction: column; align-items: stretch; }
@@ -359,7 +417,9 @@ main {
   background: #fbfbfa;
   border: 1px solid #C9C9C9;
   border-radius: 2px;
+  box-shadow: none;
   min-width: 0;
+  overflow: visible;
 }
 .facts-toggle {
   align-self: flex-start;
@@ -413,31 +473,85 @@ main {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
-.status { margin: 0; font-size: 13px; line-height: 1.4; color: var(--color-subtle); }
+.status { margin: 0; font-size: 13px; line-height: 1.4; color: var(--color-subtle); overflow: visible; }
 /* The status line sits apart from the analysis, below a thin divider (UI-8 item 6). */
 .facts .status, .reply > .status {
   margin-top: 16px;
   padding-top: 8px;
   border-top: 1px solid #C9C9C9;
+  overflow: visible;
 }
 .reply > .status { margin-top: 28px; }
 .status summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: start;
   min-height: 44px;
+  padding: 2px 0 0;
+  line-height: 1.4;
+  overflow: visible;
   cursor: pointer;
   list-style: none;
 }
 .status summary::-webkit-details-marker { display: none; }
-.status summary::after { content: "Details"; margin-left: auto; text-decoration: underline; }
-.status[open] summary::after { content: "Hide"; }
-.status.is-wait { display: flex; align-items: center; gap: 8px; min-height: 44px; }
-.status-dot { flex: none; width: 8px; height: 8px; background: var(--color-primary); }
+.status summary::marker { content: ""; }
+/* The sentence sits beside the dot. Details is its own row so it cannot cover the words. */
+.status-copy {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  line-height: 1.4;
+  overflow: visible;
+  overflow-wrap: break-word;
+  word-break: normal;
+  hyphens: manual;
+}
+.status-state { line-height: 1.4; }
+.status-checks {
+  display: inline-block;
+  max-width: 100%;
+  line-height: 1.4;
+  vertical-align: top;
+}
+.status-more {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 44px;
+  min-height: 44px;
+  margin: 0;
+  line-height: 1.4;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+.status.is-wait {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 44px;
+  padding: 12px 0;
+  line-height: 1.4;
+  overflow: visible;
+}
+.status.is-wait .status-copy { flex: 1 1 auto; min-width: 0; }
+.status-dot {
+  grid-column: 1;
+  grid-row: 1;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: calc((1.4em - 8px) / 2);
+  background: var(--color-primary);
+}
 .status.is-off .status-dot, .status.is-wait .status-dot { background: transparent; border: 1px solid var(--color-subtle); }
 .status.is-bad summary { color: var(--color-accent); font-weight: 700; }
 .status.is-bad .status-dot { background: var(--color-accent); border: 0; }
-.status-body p { margin: 0 0 6px; }
+.status-body { overflow: visible; line-height: 1.4; overflow-wrap: break-word; word-break: normal; hyphens: manual; }
+.status-body p { margin: 0 0 6px; line-height: 1.4; }
 .status-body ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .status-body li { padding-left: 8px; border-left: 2px solid var(--color-border); }
 .status-body li.bad { border-left-color: var(--color-accent); }
@@ -591,27 +705,55 @@ main {
 .samples {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
+  align-items: stretch;
+  gap: 12px;
   margin-top: 28px;
+  position: relative;
 }
-.sample-group { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+/* Groups stay in the markup for headings. The cards themselves are the grid, so a short group does not open a hole under the row. */
+.sample-group { display: contents; }
 .sample-group h2 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 .starters button {
+  appearance: none;
+  display: block;
+  align-self: stretch;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   background: white;
   border: 1px solid var(--color-border);
   border-radius: 2px;
+  box-shadow: none;
   min-height: 44px;
-  padding: 8px 14px;
+  padding: 12px 14px;
   text-align: left;
   font-size: 15px;
   line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
   transition: border-color 200ms ease;
+}
+.starters button::before {
+  content: attr(data-chart) / "";
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
 }
 .starters button:hover { border-color: var(--color-accent); }
 #composer {
@@ -948,7 +1090,6 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 }
 
 @media (max-width: 1100px) {
-  .samples { grid-template-columns: 1fr; }
   .turn.assistant.has-facts,
   #chat.is-open .turn.user {
     width: min(var(--reply), 100%);
@@ -1000,7 +1141,29 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
   .empty h1, .library h1, .panel h1 { font-size: 32px; }
   .empty h1 { font-size: 36px; }
   .thread, .composer-wrap, .library, .panel { padding-left: 16px; padding-right: 16px; }
-  .samples { grid-template-columns: 1fr; }
+  .samples { grid-template-columns: minmax(0, 1fr); }
+  .sample-group {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    min-width: 0;
+  }
+  .sample-group h2 {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+    clip: auto;
+    white-space: normal;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .starters button::before { content: none; }
   .bars li { grid-template-columns: minmax(0, 1fr) auto; }
   .bar-label { grid-column: 1; grid-row: 1; }
   .bar-value { grid-column: 2; grid-row: 1; }

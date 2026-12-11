@@ -852,9 +852,25 @@ def name_theme(body: dict) -> dict:
             "profile": profile["id"]}
 
 
+_EXPLAIN_LINE = re.compile(r"^(?P<ask>.*?\?)\s+(?P<explain>please explain\b.*)$", re.IGNORECASE)
+
+
+def greeting_lines(question: str) -> list[str]:
+    """Home-screen lines from the survey item: the question, then "Please explain" when it has both."""
+    text = " ".join((question or "").split())
+    match = _EXPLAIN_LINE.match(text)
+    if not match:
+        return [text] if text else []
+    explain = match.group("explain").strip()
+    if explain and not explain.endswith("."):
+        explain += "."
+    return [match.group("ask").strip(), explain]
+
+
 def public_profile() -> dict:
-    """What the page shows from the active profile: names, samples, placeholder."""
+    """What the page shows from the active profile: names, samples, placeholder, survey question."""
     profile = profiles.active()
+    lines = greeting_lines(profile["survey_question"])
     return {
         "id": profile["id"],
         "name": profile["name"],
@@ -865,7 +881,8 @@ def public_profile() -> dict:
         "groups": profile.get("group_names") or {},
         "not_loaded": profile.get("sensitive_columns") or [],
         "placeholder": profile.get("placeholder") or "Ask about the comments",
-        "greeting": f"Ask what the {profile.get('topic') or 'survey'} comments say.",
+        "greeting": lines[0] if lines else "",
+        "greeting_more": lines[1] if len(lines) > 1 else "",
         "sample_questions": profile.get("sample_questions") or [],
     }
 
@@ -980,7 +997,12 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"error": "This chat has no question to edit."}, 400)
                     return
             dataset, records = LIBRARY.snapshot()
-            outcome = reply(records, message, settings)
+            # Earlier turns are passed only so "show me those comments" can reuse the
+            # previous slice. The model still sees the new message on its own.
+            prior = CHATS.recent_turns(chat_id, skip_last=replace_last) if chat_id else None
+            if prior and dataset:
+                prior = [turn for turn in prior if not turn.get("dataset") or turn["dataset"] == dataset]
+            outcome = reply(records, message, settings, prior=prior)
             # The model saved and shown is the one that was used: none without a key.
             used_model = model_used(settings, model)
             if replace_last:

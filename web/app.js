@@ -27,6 +27,7 @@ let evalCatalog = null;
 let evalRunning = false;
 let evalSamples = [];
 let evalModels = [];
+let confirming = null;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -390,7 +391,7 @@ function factsShell(wait) {
     : isLocalEndpoint(latestModel.base_url)
     ? "Loading the local model…"
     : "Asking the LLM…";
-  status.append(el("span", "status-dot"), el("span", "", waiting));
+  status.append(el("span", "status-dot"), statusCopy(waiting));
   side.append(status);
   return side;
 }
@@ -827,6 +828,14 @@ function dashboardTable(dashboard) {
   return table;
 }
 
+// The state and the check result are separate so a narrow rail can wrap on those boundaries.
+function statusCopy(state, checks) {
+  const copy = el("span", "status-copy");
+  copy.append(el("span", "status-state", state));
+  if (checks) copy.append(el("span", "status-checks", `\u00b7 ${checks}`));
+  return copy;
+}
+
 function statusLine(accuracy, modelName, source, dataset) {
   const answered = source === "model";
   const failed = !answered && Boolean(accuracy.note);
@@ -837,7 +846,11 @@ function statusLine(accuracy, modelName, source, dataset) {
   box.className = `status${answered ? "" : " is-off"}${accuracy.ok ? "" : " is-bad"}`;
   if (!accuracy.ok) box.open = true;
   const head = document.createElement("summary");
-  head.append(el("span", "status-dot"), el("span", "", `${state} · ${checks}`));
+  const more = el("span", "status-more", box.open ? "Hide" : "Details");
+  head.append(el("span", "status-dot"), statusCopy(state, checks), more);
+  box.addEventListener("toggle", () => {
+    more.textContent = box.open ? "Hide" : "Details";
+  });
   box.append(head);
   const body = el("div", "status-body");
   if (modelName) body.append(el("p", "", answered ? modelLabel(modelName) : `${modelLabel(modelName)} · showing the filtered counts`));
@@ -882,12 +895,38 @@ async function loadLibrary() {
   await loadConnections();
 }
 
+// The question, then a trailing "Please explain" when the survey item has both.
+function surveyGreeting(question) {
+  const text = String(question || "").replace(/\s+/g, " ").trim();
+  const match = text.match(/^(.*?\?)\s+(please explain\b.*)$/i);
+  if (!match) return text ? [text] : [];
+  let explain = match[2].trim();
+  if (explain && !explain.endsWith(".")) explain += ".";
+  return [match[1].trim(), explain];
+}
+
 // Start-screen questions and the ask-bar placeholder come from the active profile.
 function renderProfile(profile) {
   if (!profile) return;
   const placeholder = profile.placeholder || "Ask about the comments";
-  const greet = document.querySelector(".greet-line span");
-  if (greet && profile.greeting) greet.textContent = profile.greeting;
+  const greet = document.querySelector(".greet-line");
+  if (greet) {
+    const lines = (profile.greeting
+      ? [profile.greeting, profile.greeting_more || ""]
+      : surveyGreeting(profile.survey_question)
+    ).filter((line) => line);
+    const spans = [...greet.querySelectorAll("span")];
+    while (spans.length < lines.length) {
+      const span = document.createElement("span");
+      greet.append(span);
+      spans.push(span);
+    }
+    spans.forEach((span, index) => {
+      const line = lines[index] || "";
+      span.textContent = line;
+      span.hidden = !line;
+    });
+  }
   message.placeholder = placeholder;
   const label = document.querySelector('label[for="message"]');
   if (label) label.textContent = placeholder;
@@ -896,10 +935,12 @@ function renderProfile(profile) {
   starters.replaceChildren(
     ...groups.map((group) => {
       const box = el("div", "sample-group");
-      box.append(el("h2", "", group.heading || "Try"));
+      const heading = group.heading || "Try";
+      box.append(el("h2", "", heading));
       group.questions.forEach((question) => {
         const button = el("button", "", question);
         button.type = "button";
+        button.dataset.chart = heading;
         box.append(button);
       });
       return box;
@@ -1210,6 +1251,7 @@ document.getElementById("history-list").addEventListener("scroll", hideTip, { pa
 async function loadHistory() {
   const payload = await fetch("/api/chats").then((item) => item.json());
   const list = document.getElementById("history-list");
+  confirming = null;
   hideTip();
   list.replaceChildren();
   const chats = payload.chats || [];
@@ -1236,7 +1278,7 @@ async function loadHistory() {
     remove.type = "button";
     remove.setAttribute("aria-label", `Delete ${chat.title}`);
     remove.append(icon("M6 6l12 12M18 6L6 18"));
-    remove.addEventListener("click", () => deleteChat(chat));
+    remove.addEventListener("click", () => openDeleteConfirm(chat, row));
     row.append(button, remove);
     list.append(row);
   });
@@ -1279,14 +1321,74 @@ async function openChat(id) {
   message.focus();
 }
 
+function closeHistoryConfirm(focusDelete) {
+  const open = confirming;
+  if (!open || open.busy) return;
+  confirming = null;
+  if (!open.row.isConnected) return;
+  open.row.classList.remove("is-confirming");
+  open.row.replaceChildren(...open.nodes);
+  if (focusDelete) open.row.querySelector(".history-delete")?.focus();
+}
+
+function openDeleteConfirm(chat, row) {
+  if (confirming?.row === row || confirming?.busy) return;
+  closeHistoryConfirm(false);
+  hideTip();
+  const nodes = [...row.childNodes];
+  row.classList.add("is-confirming");
+  const panel = el("div", "history-confirm");
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-modal", "false");
+  const titleId = `history-confirm-title-${chat.id}`;
+  const askId = `history-confirm-ask-${chat.id}`;
+  const title = el("p", "history-confirm-title", chat.title);
+  title.id = titleId;
+  const ask = el("p", "history-confirm-ask", "Delete this chat?");
+  ask.id = askId;
+  panel.setAttribute("aria-labelledby", askId);
+  panel.setAttribute("aria-describedby", titleId);
+  const actions = el("div", "history-confirm-actions");
+  const cancel = el("button", "history-confirm-cancel", "Cancel");
+  cancel.type = "button";
+  const yes = el("button", "history-confirm-yes", "Delete");
+  yes.type = "button";
+  actions.append(cancel, yes);
+  panel.append(title, ask, actions);
+  row.replaceChildren(panel);
+  const state = { id: chat.id, row, nodes, busy: false };
+  confirming = state;
+  cancel.addEventListener("click", () => closeHistoryConfirm(true));
+  yes.addEventListener("click", () => confirmDelete(chat, state, yes, cancel));
+  panel.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeHistoryConfirm(true);
+  });
+  cancel.focus();
+}
+
+async function confirmDelete(chat, state, yes, cancel) {
+  if (state.busy) return;
+  state.busy = true;
+  yes.disabled = true;
+  cancel.disabled = true;
+  const removed = await deleteChat(chat);
+  if (removed || confirming !== state) return;
+  state.busy = false;
+  yes.disabled = false;
+  cancel.disabled = false;
+  cancel.focus();
+}
+
 async function deleteChat(chat) {
-  if (!window.confirm(`Delete “${chat.title}”?`)) return;
   const response = await fetch("/api/chats", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action: "delete", id: chat.id }),
   });
-  if (!response.ok) return;
+  if (!response.ok) return false;
   if (currentId === chat.id) {
     viewToken += 1;
     currentId = null;
@@ -1297,6 +1399,7 @@ async function deleteChat(chat) {
     syncFrame();
   }
   loadHistory();
+  return true;
 }
 
 async function loadEvaluation() {
@@ -1517,8 +1620,11 @@ document.addEventListener("click", (event) => {
   if (!event.target.closest(".data-menu")) closeDatasetMenu();
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") closeModelMenu();
-  if (event.key === "Escape") closeDatasetMenu();
+  if (event.key !== "Escape") return;
+  const editing = event.target.closest && event.target.closest(".edit-box");
+  if (!editing) closeHistoryConfirm(true);
+  closeModelMenu();
+  closeDatasetMenu();
 });
 
 document.getElementById("eval-form").addEventListener("submit", (event) => {
