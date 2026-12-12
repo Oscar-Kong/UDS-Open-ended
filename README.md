@@ -1,5 +1,7 @@
 # UDS open-ended prototype
 
+For a plain-language walkthrough of the chat, see [USER_GUIDE.md](USER_GUIDE.md).
+
 A local viewer for one Northeastern graduate survey item:
 
 > Do you feel Northeastern students have any advantages over non-Northeastern peers? Please explain.
